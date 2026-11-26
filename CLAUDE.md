@@ -8315,3 +8315,47 @@ Socios activos:
 - **Varios productos por traspaso** + botón invertir dirección + "Todo". RPC `transfer_inventory_batch(clinic, from, to, items jsonb, notes)`: todo o nada, valida stock por línea con el nombre del producto, reutiliza `transfer_inventory`.
 - Verificado en navegador real (Playwright) en Los Robles: crear 2º inventario, ida 3 u., vuelta invertida con "Todo", pestaña vehículo en 0.
 - Animalgrace (ambas) tiene 0 productos con stock por ubicación menor al total → pueden traspasar todo. Los Robles (prueba) tiene el stock cargado sin movimientos → nada traspasable allí.
+
+---
+
+## Cambios realizados — noviembre 2026 (sesión 120, 2026-11-10 → 2026-11-25)
+
+> Nota de numeración: si otra sesión paralela ya escribió "sesión 120", renumerar.
+
+### Timbre / sello médico en documentos (commits `afc6767`, `c79e846`)
+- Migración `20261110230000_add_stamp_to_members_and_prescriptions.sql`: `clinic_members.stamp_url` y `prescriptions.prescriber_stamp_url` (snapshot por receta, igual que la firma). `get_prescription_public` devuelve `prescriber_stamp_url`.
+- `MyProfile.tsx`: tarjeta "Timbre / sello médico" (PNG/JPG/WEBP < 2 MB) en el bucket `clinic-branding`, ruta `{clinic_id}/stamps/{member_id}.{ext}`.
+- `PrescriptionForm.tsx`: casilla "Incluir mi timbre/sello en este documento" (activa por defecto, solo si el profesional tiene sello). `PublicPrescription.tsx` lo superpone detrás de la firma.
+- **Pendiente:** el certificado de salud para viaje nacional debe reutilizar `stamp_url` y el mismo patrón de casilla.
+
+### Linares "no confirmaba ni agendaba" (2026-11-10)
+La causa fue una caída de la base de datos (mensajes perdidos), no el flujo de agenda. La solicitud seguía `authorized` y la IA no estaba pausada para ese tutor.
+
+### Caídas repetidas de Supabase — diagnóstico (2026-11-10, 17/18 y 25)
+- **Evidencia:** timeouts de sentencia; consultas triviales del catálogo (`pg_settings`, `pgbouncer.get_auth`) de 6 a 12 s; sin mensajes de OOM; caídas largas con poco tráfico. Apunta a un servidor ahogado, no al tamaño de los datos ni a una consulta concreta nuestra.
+- **El servidor es NANO** (plan Free; el panel lo muestra). Con Pro (Micro) igual se caía 1 a 3 veces al día, así que **Pro solo no lo arregla**: el compute es un add-on aparte (Small ~15 USD, Medium ~60 USD, solo en Pro).
+- **No está demostrado que los agentes de WhatsApp sean la carga principal.** Son el mayor generador de consultas conocido, pero no pude medir CPU/disco ni separar el tráfico por origen. Dato: el cron y el flujo del agente suman carga sobre un servidor mínimo.
+- Reiniciar repetidamente **empeora** la recuperación (la base queda en UNHEALTHY). Esperar 10–15 min y revisar la status page antes de reintentar. El `POST /restart` por API lo bloquea el clasificador: se hace desde Settings → General → "Restart project".
+- Bajar de Pro a Free corta el plan al instante (no dura hasta el fin del ciclo pagado) y el proyecto vuelve a Nano.
+
+### Limpieza de la base (2026-11-25): 387 MB → 122 MB
+- `debug_logs`: borrados los 30.734 registros de más de 30 días (quedan ~20.000). `cron.job_run_details`: borrado lo de más de 7 días.
+- `VACUUM FULL public.messages`: **326 MB → 60 MB, tardó 5 s**, mismas filas (90.745). 251 MB eran espacio muerto de imágenes base64 ya borradas.
+- Índice `idx_messages_clinic_created (clinic_id, created_at DESC)` (migración `20261114130000_messages_clinic_created_index.sql`).
+- Quedan solo ~2 MB de tablas de respaldo; conservar `prompt_backups`.
+
+### Crons reordenados y apagados (pg_cron, solo DB)
+- Antes había 4 jobs cada hora en punto. Ahora: `auto-open-cajas` :20, `system-health-6h` :50 (cada 6 h); `process-reminders-hourly` queda en :00 a propósito (usa ventanas relativas a la hora de ejecución).
+- **Apagados (`active=false`, no borrados):** `process-surveys-hourly` (13, fallaba con 500 y no se usan encuestas), `retention-compute-daily` (14, 404: función no desplegada) y `hq-appointment-reminders` (19, 401: se llamaba sin Authorization). Si se quiere reactivar el 19, primero hay que arreglar su autorización.
+- Activos: 3 `monthly-ai-reset`, 12 recordatorios, 15 `auto-close-crm-prospects`, 16 salud, 18 cajas, 21 correos de ciclo, 22 prospección HQ, 24 reactivación de pausas.
+
+### Pendiente
+- **Revisar `pg_stat_statements` tras 12–24 h sin reinicios** (se reinicia con cada reinicio de la base; hoy solo tiene unas pocas llamadas). Sirve para separar el consumo de los agentes del del panel con números.
+- Decidir compute: Pro + Medium (~85 USD/mes) frente a medir primero con la carga reducida; Small (~15 USD) probablemente no alcanza del todo. Medir antes de pagar.
+- Posible reembolso/crédito del mes de Pro pagado (14-nov a 12-dic) tras cancelar: revisar Billing o escribir a soporte.
+
+### Reglas permanentes
+- **Un servidor Nano (Free) no soporta el tráfico real de la plataforma.** Antes de culpar a una consulta o a un cron, revisar el tamaño de compute en el panel.
+- **No reiniciar la base de forma repetida**: cada reinicio reinicia también `pg_stat_statements` y alarga la recuperación.
+- **`python3 -I` impide importar módulos del mismo directorio** (el script falla en el import sin ejecutar nada). No usarlo para scripts propios que importan helpers locales.
+- **`VACUUM FULL` solo recupera espacio muerto**: antes de ejecutarlo, comparar tamaño de tabla vs. TOAST con `pg_relation_size`/`pg_total_relation_size`. Aquí tardó 5 s, pero conviene hacerlo con poco tráfico y la base sana.
