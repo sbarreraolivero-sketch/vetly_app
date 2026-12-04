@@ -8384,3 +8384,36 @@ La causa fue una caída de la base de datos (mensajes perdidos), no el flujo de 
 - **Las eliminadas solo existen desde el 2026-12-03.** Antes de esa fecha los meses muestran 0 eliminadas aunque haya habido borrados.
 - **Para detectar borrados pasados sin registro**, comparar el conteo por `created_at` de un mes ya cerrado entre dos días: si baja, se borró algo.
 - Cualquier tabla nueva cuyo conteo importe para HQ/métricas y que el usuario pueda borrar debería llevar el mismo patrón de log BEFORE DELETE.
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 122, 2026-12-03) — commits `066d5ac`, `fbbcf14`, `87b6bf4`
+
+### Auditoría: baño inventado y corte de uñas a $6.000 (Linares)
+Dos fallos distintos, verificados en `messages`:
+- **Baño cotizado en $15.000 con "consulta incluida"** (Marlen, +56986774726, `mini`). "Baño" no estaba en la regla anti-invento (solo "peluquería"), ningún servicio/KB lo menciona; mini tomó el $15.000 del mínimo de visita y copió la nota de las vacunas ("incluye revisión, control de peso y carnet"). Fue a mini porque "bañarlo/control sano" no tienen palabras de precio.
+- **Corte de uñas "$6.000 total"** (Yazmin/Milu, +56939094943, `4o_pro`). La regla del mínimo estaba en el prompt y el doc §3B se inyectó forzado; aun así la IA **copió su propia cotización errónea del 29-sep** que venía en el historial (20 mensajes, sin límite de fecha).
+
+### Fixes (`meta-whatsapp-webhook`)
+- **`calculate_visit_total`** (tool nuevo, solo `VISIT_MINIMUM_CLINICS` = ambas Animalgrace): calcula el total cuando la visita incluye corte de uñas y/o desparasitación. Reglas: si TODOS los servicios son uñas/desparasitación → traslado = max(recargo normal, $6.000); mínimo $15.000 por visita; uñas solas con 2+ mascotas → sin mínimo. Con otro servicio (vacuna, consulta) → traslado normal y sin mínimo efectivo (uñas $6.000 + séxtuple $23.000 urbano = $29.000).
+  - Precio de uñas desde `clinic_services` (hasta/sobre 15 kg).
+  - **Desparasitación externa de perro = Simparica del inventario según peso** (`inventory_products` ILIKE `%simparica%`, parsea el rango: "5 a 10 kg" Linares, "20 MG (5 a 10kg)" Santiago; intervalo (min, max] → 10 kg = tramo 5–10). Sin peso → pide peso; fuera de rango o gato → `escalate_to_human` (no hay precio por peso para gatos).
+  - Si el tutor mencionó otro servicio (vacuna, consulta médica/veterinaria, control médico/sano/general, examen, chip…) y la IA solo pasó uñas/desparasitación → rechaza hasta que lo incluya o pase `confirmed_only_these_services=true`. "Consulta" sola NO cuenta (los tutores escriben "quiero hacer una consulta").
+  - Corrector `[VISIT TOTAL GAP]`: si la respuesta menciona uñas/desparasitación con un `$` sin haber llamado la calculadora, fuerza un reintento.
+  - Probado con 17 casos aislados (ambas sucursales). Ej: uñas + interna + externa perro 10 kg Linares urbano = $26.000.
+- **Historial del agente limitado a 30 días** (`gte created_at`), para que no herede cotizaciones viejas.
+- **Ruteo lean**: baño/bañar/peluquería/estética/corte de pelo/rapado → GPT-4o. Regla nueva al inicio de `ai_behavior_rules` (ambas): no se hacen baños/peluquería/estética, nunca dar precio. Respaldo `prompt_backups` label `pre_visit_total_bano_2026_12_03`.
+- **Mensaje fijo de coordinación**: columna `clinic_settings.coordination_ack_message` (migración `20261203170000`). Si `request_scheduling_coordination` tuvo éxito en el turno, se envía ese texto en vez de la respuesta de la IA. Cargado en ambas sucursales con el texto de Claudia ("Tu hora aún NO está agendada ni confirmada…"). NULL = respuesta libre.
+- **Dirección/mascota/motivo de la cita**: al agendar una opción autorizada, `createAppt` toma `address`, `pet_name`, `pet_details`, `service_requested` y `additional_notes` de la `scheduling_request` si la IA mandó un marcador ("[Dirección exacta del cliente]", "[Nombre del perrito]"); nunca guarda un marcador; `visit_reason` cae al servicio. Corregidas a mano 3 citas futuras (Lucas, Esty, Champiñón).
+
+### Pendiente
+- Milu (Yazmin) quedó cotizada en $6.000; corresponde $15.000 — avisar.
+- Desparasitación externa de gatos sin precio por peso (si se carga el producto en inventario, se conecta igual).
+- Verificar con tráfico real: `[VISIT TOTAL GAP]` en `debug_logs` y uso de `calculate_visit_total`.
+- `ycloud-whatsapp-webhook` no recibió estos cambios (sin tráfico).
+
+### Reglas permanentes
+- **Un total con mínimos/pisos/excepciones se calcula en código**, no en el prompt: el modelo lo violó aun con la regla y ejemplos en contexto.
+- **El historial del agente no debe traer conversaciones viejas**: una respuesta propia errónea en el historial pesa más que la regla.
+- **Un precio que solo vive en el inventario es invisible para la IA**: o se pasa a `clinic_services`, o la herramienta lo lee del inventario.
+- **"Consulta" en español suele significar "pregunta"**: no usarla sola como señal de servicio médico.
