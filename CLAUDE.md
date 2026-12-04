@@ -8359,3 +8359,28 @@ La causa fue una caída de la base de datos (mensajes perdidos), no el flujo de 
 - **No reiniciar la base de forma repetida**: cada reinicio reinicia también `pg_stat_statements` y alarga la recuperación.
 - **`python3 -I` impide importar módulos del mismo directorio** (el script falla en el import sin ejecutar nada). No usarlo para scripts propios que importan helpers locales.
 - **`VACUUM FULL` solo recupera espacio muerto**: antes de ejecutarlo, comparar tamaño de tabla vs. TOAST con `pg_relation_size`/`pg_total_relation_size`. Aquí tardó 5 s, pero conviene hacerlo con poco tráfico y la base sana.
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 121, 2026-12-03) — commit `e48f8a1`
+
+### Citas eliminadas sin rastro → registro + contador mensual en HQ
+
+**Caso:** VetFriend (Fiorela, socia Core, `08c38712-…`) bajó de 54 a ~46 citas totales. Un `DELETE` en `appointments` no dejaba ningún registro. Comparando conteos entre días: las citas **creadas en noviembre** pasaron de 50 a 40 → al menos **10 eliminadas** (el conteo por `created_at` de un mes cerrado solo baja si se borra). Las 4 canceladas con fecha en noviembre también desaparecieron (probablemente borró las canceladas). En diciembre (1–3) creó 15. No se puede saber cuáles se borraron ni quién.
+
+**Migración `20261203120000_appointment_deletions_and_hq_monthly.sql`:**
+- Tabla `appointment_deletions` (snapshot: `appointment_id`, `clinic_id`, `appointment_date`, `status`, `service`, `patient_name`, `created_at`, `deleted_at`, `deleted_by = auth.uid()`). RLS solo `service_role`.
+- Trigger `tr_log_appointment_deletion` BEFORE DELETE ON `appointments` (`SECURITY DEFINER`, con `EXCEPTION WHEN OTHERS` → registrar nunca bloquea el borrado). Probado con un borrado en transacción revertida.
+- RPC `get_hq_appointment_monthly(p_months)` (solo `is_platform_admin()`), por clínica y mes en su zona horaria (`safe_timezone`):
+  - **agregadas** = creadas ese mes (`appointments` + `appointment_deletions`, para que un borrado no reste)
+  - **eliminadas** = `deleted_at` en el mes
+  - **canceladas / completadas** = por fecha de la cita
+
+**`/hq/clinics`:** tabla "Citas por mes" (últimos 4 meses) por cliente, sumada entre sucursales del mismo dueño.
+
+**Lo que ve la clínica:** la tarjeta "Citas Totales" del Dashboard cuenta citas por `created_at` en el período (filtro "Mes" por defecto) — ahí Fiorela ve las creadas del mes, pero un borrado sí la hace bajar. El registro de eliminadas solo es visible en HQ.
+
+### Reglas permanentes
+- **Las eliminadas solo existen desde el 2026-12-03.** Antes de esa fecha los meses muestran 0 eliminadas aunque haya habido borrados.
+- **Para detectar borrados pasados sin registro**, comparar el conteo por `created_at` de un mes ya cerrado entre dos días: si baja, se borró algo.
+- Cualquier tabla nueva cuyo conteo importe para HQ/métricas y que el usuario pueda borrar debería llevar el mismo patrón de log BEFORE DELETE.
