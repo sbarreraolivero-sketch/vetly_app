@@ -110,6 +110,25 @@ interface ClinicGroup {
     lastEmailKey: string | null
     lastEmailSentAt: string | null
     lastSignInAt: string | null
+    // Citas por mes (YYYY-MM → contadores), suma entre sucursales del dueño
+    monthly: Record<string, MonthlyAppts>
+}
+
+interface MonthlyAppts { added: number; deleted: number; cancelled: number; completed: number }
+
+const MONTHS_SHOWN = 4
+const MONTH_NAMES = ['Ene', 'Feb', 'Mar', 'Abr', 'May', 'Jun', 'Jul', 'Ago', 'Sep', 'Oct', 'Nov', 'Dic']
+// Últimos N meses (el actual primero) como claves YYYY-MM.
+const recentMonthKeys = (n: number) => {
+    const now = new Date()
+    return Array.from({ length: n }, (_, i) => {
+        const d = new Date(now.getFullYear(), now.getMonth() - i, 1)
+        return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+    })
+}
+const monthLabel = (key: string) => {
+    const [y, m] = key.split('-')
+    return `${MONTH_NAMES[Number(m) - 1]} ${y.slice(2)}`
 }
 
 const statusColors: Record<string, { bg: string; text: string; border: string; label: string }> = {
@@ -169,6 +188,7 @@ export default function AdminClinics() {
     const [usageMap, setUsageMap] = useState<Record<string, number>>({})
     const [activityMap, setActivityMap] = useState<Record<string, ClinicActivity>>({})
     const [ownersMap, setOwnersMap] = useState<Record<string, ClinicOwner>>({})
+    const [monthlyMap, setMonthlyMap] = useState<Record<string, Record<string, MonthlyAppts>>>({})
 
     const fetchClinics = useCallback(async () => {
         setLoading(true)
@@ -179,7 +199,7 @@ export default function AdminClinics() {
             const supabaseUrl = import.meta.env.VITE_SUPABASE_URL
             const supabaseKey = import.meta.env.VITE_SUPABASE_ANON_KEY
 
-            const [settingsRes, usageRes, activityRes, ownersRes] = await Promise.all([
+            const [settingsRes, usageRes, activityRes, ownersRes, monthlyRes] = await Promise.all([
                 fetch(
                     `${supabaseUrl}/rest/v1/clinic_settings?select=*&order=created_at.desc`,
                     {
@@ -201,6 +221,8 @@ export default function AdminClinics() {
                 // clinic_members contempla is_platform_admin()), lo que hacía
                 // caer al fallback `clinic.id` mostrado como si fuera un email.
                 (supabase as any).rpc('get_hq_clinic_owners'),
+                // Citas por mes: agregadas, eliminadas, canceladas y completadas.
+                (supabase as any).rpc('get_hq_appointment_monthly', { p_months: MONTHS_SHOWN }),
             ])
 
             if (!settingsRes.ok) throw new Error(`Error ${settingsRes.status}`)
@@ -224,6 +246,17 @@ export default function AdminClinics() {
                 ownMap[row.clinic_id] = row
             }
             setOwnersMap(ownMap)
+
+            const mMap: Record<string, Record<string, MonthlyAppts>> = {}
+            for (const row of (monthlyRes.data || [])) {
+                (mMap[row.clinic_id] ||= {})[row.month] = {
+                    added: Number(row.added) || 0,
+                    deleted: Number(row.deleted) || 0,
+                    cancelled: Number(row.cancelled) || 0,
+                    completed: Number(row.completed) || 0,
+                }
+            }
+            setMonthlyMap(mMap)
         } catch (err: any) {
             console.error('Error fetching clinics:', err)
         } finally {
@@ -327,6 +360,7 @@ export default function AdminClinics() {
                         lastEmailKey: null,
                         lastEmailSentAt: null,
                         lastSignInAt: null,
+                        monthly: {},
                     }
                 }
                 const g = acc[key]
@@ -336,6 +370,14 @@ export default function AdminClinics() {
                 g.totalExtra += clinic.ai_credits_extra_balance || 0
                 if ((clinic.ai_credits_monthly_limit || 0) > (g.primaryClinic.ai_credits_monthly_limit || 0)) {
                     g.primaryClinic = clinic
+                }
+
+                for (const [m, v] of Object.entries(monthlyMap[clinic.id] || {})) {
+                    const t = (g.monthly[m] ||= { added: 0, deleted: 0, cancelled: 0, completed: 0 })
+                    t.added += v.added
+                    t.deleted += v.deleted
+                    t.cancelled += v.cancelled
+                    t.completed += v.completed
                 }
 
                 const act = activityMap[clinic.id]
@@ -670,6 +712,43 @@ export default function AdminClinics() {
                                         </div>
                                     </div>
                                 </div>
+                            </div>
+
+                            {/* Citas por mes — agregadas/eliminadas por fecha de creación/borrado;
+                                canceladas/completadas por fecha de la cita. */}
+                            <div className="space-y-3 p-6 bg-gray-50 rounded-[1.8rem] border border-gray-50 shadow-inner">
+                                <h4 className="text-[10px] font-black text-gray-400 uppercase tracking-widest flex items-center gap-2">
+                                    <CalendarCheck className="w-4 h-4 text-primary-500" />
+                                    Citas por mes
+                                </h4>
+                                <div className="overflow-x-auto">
+                                    <table className="w-full text-xs">
+                                        <thead>
+                                            <tr className="text-[9px] text-gray-400 font-black uppercase tracking-wide">
+                                                <th className="text-left py-1 pr-2">Mes</th>
+                                                <th className="text-right py-1 px-2">Agregadas</th>
+                                                <th className="text-right py-1 px-2">Eliminadas</th>
+                                                <th className="text-right py-1 px-2">Canceladas</th>
+                                                <th className="text-right py-1 pl-2">Completadas</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            {recentMonthKeys(MONTHS_SHOWN).map(m => {
+                                                const v = group.monthly[m]
+                                                return (
+                                                    <tr key={m} className="border-t border-gray-100">
+                                                        <td className="py-1.5 pr-2 font-bold text-gray-600">{monthLabel(m)}</td>
+                                                        <td className="py-1.5 px-2 text-right font-black text-gray-900">{v?.added ?? 0}</td>
+                                                        <td className={cn("py-1.5 px-2 text-right font-black", v?.deleted ? "text-red-600" : "text-gray-300")}>{v?.deleted ?? 0}</td>
+                                                        <td className={cn("py-1.5 px-2 text-right font-black", v?.cancelled ? "text-amber-600" : "text-gray-300")}>{v?.cancelled ?? 0}</td>
+                                                        <td className={cn("py-1.5 pl-2 text-right font-black", v?.completed ? "text-emerald-600" : "text-gray-300")}>{v?.completed ?? 0}</td>
+                                                    </tr>
+                                                )
+                                            })}
+                                        </tbody>
+                                    </table>
+                                </div>
+                                <p className="text-[9px] text-gray-400">Las eliminadas se registran desde el 3 de diciembre de 2026.</p>
                             </div>
 
                             {/* Piloto (alianza Yares) — habilita el checkout de US$47 por clínica */}
