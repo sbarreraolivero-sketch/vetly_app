@@ -512,6 +512,7 @@ const functions = [
         pets_count: { type: "number", description: "Cantidad de mascotas que se atienden en la visita" },
         base_travel_charge: { type: "number", description: "Recargo de traslado NORMAL según tu tabla de logística para la ubicación del tutor (radio urbano / Tramo A = 0). Si todavía no tienes la ubicación exacta, usa 0 y location_known=false." },
         location_known: { type: "boolean", description: "true si ya tienes el pin/dirección exacta y el tramo está confirmado" },
+        confirmed_only_these_services: { type: "boolean", description: "true SOLO si el tutor confirmó explícitamente que en ESTA visita no se hará ningún otro servicio además de los de items (por ejemplo, la vacuna que mencionó es para otro día)." },
       },
       required: ["items", "pets_count", "base_travel_charge"],
     },
@@ -1943,7 +1944,7 @@ const requestSchedulingCoordination = async (
 };
 
 // ── Calculate Visit Total ───────────────────────────────────────────────────
-const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId: string, args: any) => {
+const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId: string, args: any, conversation: Msg[] = []) => {
   if (!VISIT_MINIMUM_CLINICS.includes(clinicId)) {
     return { success: false, message: "Esta clínica no usa esta calculadora. Usa los precios de la lista oficial." };
   }
@@ -1987,6 +1988,25 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
   const simple = ["corte_unas", "desparasitacion_interna", "desparasitacion_externa"];
   const onlySimple = items.every((it) => simple.includes(it.service));
   const onlyNails = items.every((it) => it.service === "corte_unas");
+
+  // Si la IA pasa solo uñas/desparasitación pero el tutor habló de otro servicio
+  // (vacuna, consulta, examen...), el total saldría con el mínimo de $15.000 y la IA
+  // podría sumarle encima el otro servicio ($15.000 + vacuna). Se exige incluirlo.
+  if (onlySimple && !args.confirmed_only_these_services) {
+    const userText = conversation
+      .filter((m: any) => m.role === "user")
+      .slice(-12)
+      .map((m: any) => typeof m.content === "string" ? m.content
+        : Array.isArray(m.content) ? m.content.map((c: any) => c?.text || "").join(" ") : "")
+      .join(" ").toLowerCase();
+    const otherService = /vacun|antirr[aá]bic|s[eé]xtuple|[oó]ctuple|triple felina|leucemia|puppy|consulta|control|revis|chequeo|examen|ex[aá]menes|microchip|chip|certificado|destartraje|limpieza dental/.exec(userText);
+    if (otherService) {
+      return {
+        success: false,
+        message: `El tutor mencionó otro servicio ("${otherService[0]}") en la conversación. Si se hará en la MISMA visita, vuelve a llamar a calculate_visit_total incluyéndolo en items como 'otro' con su precio de lista (así el total sale correcto: no se aplica el mínimo y el piso de traslado no corre). Si el tutor confirmó que es para otra ocasión, vuelve a llamar con confirmed_only_these_services=true. NUNCA sumes tú un servicio al total que devuelve esta función.`,
+      };
+    }
+  }
   const pets = Math.max(1, Number(args.pets_count) || 1);
   const base = Math.max(0, Number(args.base_travel_charge) || 0);
   const travel = onlySimple ? Math.max(base, SIMPLE_SERVICE_TRAVEL_FLOOR) : base;
@@ -1997,7 +2017,7 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
 
   const fmt = (n: number) => `$${n.toLocaleString("es-CL")}`;
   const message = [
-    `TOTAL FINAL DE LA VISITA: ${fmt(total)}. Entrega este valor como el total a pagar.`,
+    `TOTAL FINAL DE LA VISITA: ${fmt(total)}. Ya incluye TODOS los servicios de items y el traslado: entrégalo como el total a pagar y NO le sumes nada más.`,
     minimumApplied ? `Explica que la visita a domicilio tiene un valor mínimo de ${fmt(VISIT_MINIMUM_TOTAL)}, por eso el total es ${fmt(total)}. NUNCA presentes ${fmt(servicesSum)} como el total.` : "",
     args.location_known ? "" : "Aún no tienes la ubicación exacta: aclara que el total se confirma con el pin de ubicación y que fuera del radio urbano podría ser mayor.",
     missingWeight.length ? "No tienes el peso: se asumió hasta 15 kg. Si el tutor indica más de 15 kg, vuelve a calcular." : "",
@@ -2107,7 +2127,7 @@ const processFunc = async (
     case "calculate_matrix_price":
       return lookupMatrixPrice(sb, clinicId, args.matrix_key, args);
     case "calculate_visit_total":
-      return calculateVisitTotal(sb, clinicId, args);
+      return calculateVisitTotal(sb, clinicId, args, _history);
     case "tag_patient":
       return tagPatient(sb, clinicId, phone, args);
     default:
