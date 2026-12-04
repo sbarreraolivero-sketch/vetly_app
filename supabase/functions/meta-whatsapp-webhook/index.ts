@@ -502,8 +502,9 @@ const functions = [
             type: "object",
             properties: {
               service: { type: "string", enum: ["corte_unas", "desparasitacion_interna", "desparasitacion_externa", "otro"], description: "Tipo de servicio" },
-              weight_kg: { type: "number", description: "Peso de la mascota en kg (en corte_unas define el precio hasta/sobre 15 kg)" },
-              price: { type: "number", description: "Precio de lista del servicio (obligatorio en desparasitación y 'otro'; en corte_unas se calcula por peso)" },
+              species: { type: "string", enum: ["perro", "gato"], description: "Especie de la mascota (obligatoria en desparasitacion_externa)" },
+              weight_kg: { type: "number", description: "Peso de la mascota en kg. Obligatorio en corte_unas y en desparasitacion_externa de perro: el precio se calcula solo según el peso." },
+              price: { type: "number", description: "Precio de lista del servicio. Obligatorio en desparasitacion_interna y 'otro'. En corte_unas y en desparasitacion_externa de perro NO lo pases: se toma del catálogo/inventario según el peso." },
               label: { type: "string", description: "Nombre del servicio, para el detalle" },
             },
             required: ["service"],
@@ -1964,6 +1965,29 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
     }
   } catch { /* valores por defecto */ }
 
+  // Desparasitación externa de perro = Simparica según peso, tomado del inventario
+  // (el agente no ve el inventario y antes solo tenía el rango "$8.000 a $16.000").
+  // Nombres reales: "Simparica 5 a 10 kg" (Linares), "Simparica 20 MG (5 a 10kg)"
+  // (Santiago): se usan los dos últimos números del rango de peso.
+  let simparica: { min: number; max: number; price: number; name: string }[] = [];
+  if (items.some((it) => it.service === "desparasitacion_externa")) {
+    try {
+      const { data } = await sb.from("inventory_products").select("name, sale_price")
+        .eq("clinic_id", clinicId).eq("is_active", true).eq("is_for_sale", true).ilike("name", "%simparica%");
+      for (const r of (data || []) as any[]) {
+        const name = String(r.name || "");
+        const paren = name.match(/\(([^)]*)\)/);
+        const rangeText = paren ? paren[1] : name.replace(/simparica/i, "");
+        const nums = (rangeText.match(/\d+(?:[.,]\d+)?/g) || []).map((n) => Number(n.replace(",", ".")));
+        const price = Number(r.sale_price) || 0;
+        if (nums.length >= 2 && price > 0) {
+          simparica.push({ min: nums[nums.length - 2], max: nums[nums.length - 1], price, name: name.trim() });
+        }
+      }
+      simparica.sort((a, b) => a.min - b.min);
+    } catch { simparica = []; }
+  }
+
   const missingWeight: string[] = [];
   const missingPrice: string[] = [];
   const detail: string[] = [];
@@ -1975,6 +1999,22 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
       const w = Number(it.weight_kg);
       if (!w) { missingWeight.push(it.label || "corte de uñas"); price = nailUnder; }
       else price = w > 15 ? nailOver : nailUnder;
+    } else if (svc === "desparasitacion_externa" && it.species !== "gato") {
+      const w = Number(it.weight_kg);
+      if (!w) {
+        return { success: false, message: "Falta el peso del perro: el precio de la desparasitación externa depende del peso. Pregúntaselo al tutor y vuelve a llamar." };
+      }
+      // Rango (min, max]: un perro de 10 kg cae en "5 a 10 kg", no en "10 a 20 kg".
+      const band = simparica.find((b) => w > b.min && w <= b.max);
+      if (!band) {
+        if (simparica.length === 0 && price) { /* sin inventario: se usa el precio que entregó la IA */ }
+        else return { success: false, message: `No hay un producto de desparasitación externa para un perro de ${w} kg en el inventario. No inventes un precio: usa escalate_to_human.` };
+      } else {
+        price = band.price;
+        it.label = it.label || `Desparasitación externa (${band.name})`;
+      }
+    } else if (svc === "desparasitacion_externa" && !price) {
+      return { success: false, message: "Desparasitación externa de gato: no hay precio exacto por peso en el sistema. No inventes un valor: usa escalate_to_human." };
     } else if (!price) {
       missingPrice.push(it.label || svc);
     }
@@ -1999,7 +2039,7 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
       .map((m: any) => typeof m.content === "string" ? m.content
         : Array.isArray(m.content) ? m.content.map((c: any) => c?.text || "").join(" ") : "")
       .join(" ").toLowerCase();
-    const otherService = /vacun|antirr[aá]bic|s[eé]xtuple|[oó]ctuple|triple felina|leucemia|puppy|consulta|control|revis|chequeo|examen|ex[aá]menes|microchip|chip|certificado|destartraje|limpieza dental/.exec(userText);
+    const otherService = /vacun|antirr[aá]bic|s[eé]xtuple|[oó]ctuple|triple felina|leucemia|puppy|consulta m[eé]dica|consulta veterinaria|control (m[eé]dico|sano|general)|revis|chequeo|examen|ex[aá]menes|microchip|chip|certificado|destartraje|limpieza dental/.exec(userText);
     if (otherService) {
       return {
         success: false,
