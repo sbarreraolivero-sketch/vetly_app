@@ -53,6 +53,16 @@ const CLINIC_ANIMALGRACE_SANTIAGO_ID = "13472ea4-4da6-461c-9a80-a5c970d9ec73";
 // cualquier otro texto/caption, no hay categoría especial para ella.
 const LEAN_ROUTING_CLINICS = [CLINIC_ANIMALGRACE_SANTIAGO_ID, CLINIC_ANIMALGRACE_ID];
 
+// Regla de visita mínima (Animalgrace, ambas sucursales): mínimo $15.000 por visita;
+// si la visita es SOLO corte de uñas y/o desparasitación, el traslado tiene piso de
+// $6.000 aunque sea radio urbano / Tramo A; corte de uñas de 2+ mascotas no lleva
+// mínimo. El modelo se equivocó repetidamente calculándolo (2026-09-29 y 2026-12-03:
+// "corte de uñas $6.000 total") aun con la regla y los ejemplos en el contexto, así
+// que el total se calcula en código (calculate_visit_total) y la IA solo lo copia.
+const VISIT_MINIMUM_CLINICS = [CLINIC_ANIMALGRACE_ID, CLINIC_ANIMALGRACE_SANTIAGO_ID];
+const VISIT_MINIMUM_TOTAL = 15000;
+const SIMPLE_SERVICE_TRAVEL_FLOOR = 6000;
+
 // Matriz de precios de esterilización/castración de Linares — refleja EXACTO
 // el documento KB #MATRIZ_PRECIOS_Y_PROTOCOLO_CIRUGIAS. Vive en código (no
 // solo en el prompt) porque cruzar especie+sexo+peso+tramo en una tabla de 14
@@ -477,6 +487,33 @@ const functions = [
         in_heat_or_pregnant: { type: "boolean", description: "true si la hembra está en celo o preñada, cuando la matriz tenga ese recargo." },
       },
       required: ["matrix_key", "species"],
+    },
+  },
+  {
+    name: "calculate_visit_total",
+    description: "Calcula el TOTAL FINAL de una visita a domicilio cuando incluye corte de uñas y/o desparasitación (interna o externa), aplicando automáticamente el piso de traslado de estos servicios, el mínimo de $15.000 por visita y la excepción de corte de uñas con 2+ mascotas. ÚSALA SIEMPRE antes de dar un valor en cualquier visita que incluya corte de uñas o desparasitación — nunca sumes tú, ni digas el precio del servicio solo. Incluye en items TODOS los servicios de la visita (también vacunas o consultas, como 'otro' con su precio de lista). Entrega al tutor EXCLUSIVAMENTE el total que devuelva.",
+    parameters: {
+      type: "object",
+      properties: {
+        items: {
+          type: "array",
+          description: "Un elemento por servicio y por mascota (2 mascotas con corte de uñas = 2 elementos).",
+          items: {
+            type: "object",
+            properties: {
+              service: { type: "string", enum: ["corte_unas", "desparasitacion_interna", "desparasitacion_externa", "otro"], description: "Tipo de servicio" },
+              weight_kg: { type: "number", description: "Peso de la mascota en kg (en corte_unas define el precio hasta/sobre 15 kg)" },
+              price: { type: "number", description: "Precio de lista del servicio (obligatorio en desparasitación y 'otro'; en corte_unas se calcula por peso)" },
+              label: { type: "string", description: "Nombre del servicio, para el detalle" },
+            },
+            required: ["service"],
+          },
+        },
+        pets_count: { type: "number", description: "Cantidad de mascotas que se atienden en la visita" },
+        base_travel_charge: { type: "number", description: "Recargo de traslado NORMAL según tu tabla de logística para la ubicación del tutor (radio urbano / Tramo A = 0). Si todavía no tienes la ubicación exacta, usa 0 y location_known=false." },
+        location_known: { type: "boolean", description: "true si ya tienes el pin/dirección exacta y el tramo está confirmado" },
+      },
+      required: ["items", "pets_count", "base_travel_charge"],
     },
   },
   {
@@ -1174,6 +1211,37 @@ const createAppt = async (
   }
 
   if (!args.patient_name && args.pet_name) args.patient_name = args.pet_name;
+
+  // Al agendar una opción autorizada (a veces días después de la solicitud), el
+  // modelo ya no recuerda la dirección/mascota y llena el campo obligatorio con un
+  // marcador inventado ("[Dirección exacta del cliente]", "[Nombre del perrito]").
+  // Verificado 2026-12-03: varias citas guardadas así. Los datos reales ya están en
+  // la solicitud de coordinación: se toman de ahí.
+  if (authorizedRequestId) {
+    const { data: req } = await sb.from("scheduling_requests")
+      .select("address, pet_name, pet_details, service_requested, additional_notes, comuna")
+      .eq("id", authorizedRequestId).maybeSingle();
+    if (req) {
+      const r: any = req;
+      if (isPlaceholderValue(args.address || "") && r.address && !isPlaceholderValue(r.address)) {
+        const addr = String(r.address);
+        const comuna = r.comuna ? String(r.comuna) : "";
+        args.address = comuna && !addr.toLowerCase().includes(comuna.toLowerCase()) ? `${addr}, ${comuna}` : addr;
+      }
+      if (isPlaceholderValue(args.patient_name || "") && r.pet_name && !isPlaceholderValue(r.pet_name)) args.patient_name = r.pet_name;
+      if (!args.pet_details && r.pet_details) args.pet_details = r.pet_details;
+      if (!args.visit_reason && r.service_requested) args.visit_reason = r.service_requested;
+      if (r.additional_notes && !(args.notes || "").includes(r.additional_notes)) {
+        args.notes = args.notes ? `${args.notes}\nAntecedentes: ${r.additional_notes}` : `Antecedentes: ${r.additional_notes}`;
+      }
+    }
+  }
+  // Nunca guardar un marcador como dato real.
+  if (isPlaceholderValue(args.address || "")) args.address = null;
+  if (isPlaceholderValue(args.patient_name || "")) {
+    return { success: false, message: "FALTA_NOMBRE_MASCOTA: No se puede agendar sin el nombre real de la mascota. Pregúntaselo al tutor antes de volver a intentar." };
+  }
+  if (!args.visit_reason) args.visit_reason = args.service_name || null;
 
   const additionalNotes = [
     args.pet_details ? `Detalles del paciente: ${args.pet_details}` : "",
@@ -1874,6 +1942,70 @@ const requestSchedulingCoordination = async (
   };
 };
 
+// ── Calculate Visit Total ───────────────────────────────────────────────────
+const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId: string, args: any) => {
+  if (!VISIT_MINIMUM_CLINICS.includes(clinicId)) {
+    return { success: false, message: "Esta clínica no usa esta calculadora. Usa los precios de la lista oficial." };
+  }
+  const items: any[] = Array.isArray(args.items) ? args.items : [];
+  if (items.length === 0) return { success: false, message: "Faltan los servicios de la visita (items)." };
+
+  // Precios de corte de uñas desde el catálogo real (hasta / sobre 15 kg).
+  let nailUnder = 6000, nailOver = 8000;
+  try {
+    const { data } = await sb.from("clinic_services").select("name, price")
+      .eq("clinic_id", clinicId).ilike("name", "%corte de u%");
+    for (const r of (data || []) as any[]) {
+      const n = (r.name || "").toLowerCase();
+      if (n.includes("visita")) continue;
+      if (n.includes("sobre")) nailOver = Number(r.price) || nailOver;
+      else if (n.includes("hasta")) nailUnder = Number(r.price) || nailUnder;
+    }
+  } catch { /* valores por defecto */ }
+
+  const missingWeight: string[] = [];
+  const missingPrice: string[] = [];
+  const detail: string[] = [];
+  let servicesSum = 0;
+  for (const it of items) {
+    const svc = it.service;
+    let price = Number(it.price) || 0;
+    if (svc === "corte_unas") {
+      const w = Number(it.weight_kg);
+      if (!w) { missingWeight.push(it.label || "corte de uñas"); price = nailUnder; }
+      else price = w > 15 ? nailOver : nailUnder;
+    } else if (!price) {
+      missingPrice.push(it.label || svc);
+    }
+    servicesSum += price;
+    detail.push(`${it.label || svc}: $${price.toLocaleString("es-CL")}`);
+  }
+  if (missingPrice.length) {
+    return { success: false, message: `Falta el precio de: ${missingPrice.join(", ")}. Tómalo de la Lista Oficial de Servicios (según peso) y vuelve a llamar.` };
+  }
+
+  const simple = ["corte_unas", "desparasitacion_interna", "desparasitacion_externa"];
+  const onlySimple = items.every((it) => simple.includes(it.service));
+  const onlyNails = items.every((it) => it.service === "corte_unas");
+  const pets = Math.max(1, Number(args.pets_count) || 1);
+  const base = Math.max(0, Number(args.base_travel_charge) || 0);
+  const travel = onlySimple ? Math.max(base, SIMPLE_SERVICE_TRAVEL_FLOOR) : base;
+  const subtotal = servicesSum + travel;
+  const noMinimum = onlyNails && pets >= 2;
+  const total = noMinimum ? subtotal : Math.max(VISIT_MINIMUM_TOTAL, subtotal);
+  const minimumApplied = !noMinimum && total > subtotal;
+
+  const fmt = (n: number) => `$${n.toLocaleString("es-CL")}`;
+  const message = [
+    `TOTAL FINAL DE LA VISITA: ${fmt(total)}. Entrega este valor como el total a pagar.`,
+    minimumApplied ? `Explica que la visita a domicilio tiene un valor mínimo de ${fmt(VISIT_MINIMUM_TOTAL)}, por eso el total es ${fmt(total)}. NUNCA presentes ${fmt(servicesSum)} como el total.` : "",
+    args.location_known ? "" : "Aún no tienes la ubicación exacta: aclara que el total se confirma con el pin de ubicación y que fuera del radio urbano podría ser mayor.",
+    missingWeight.length ? "No tienes el peso: se asumió hasta 15 kg. Si el tutor indica más de 15 kg, vuelve a calcular." : "",
+  ].filter(Boolean).join(" ");
+
+  return { success: true, total, services_subtotal: servicesSum, travel_charge: travel, minimum_applied: minimumApplied, detail, message };
+};
+
 // ── Tag Patient ───────────────────────────────────────────────────────────────
 const tagPatient = async (sb: ReturnType<typeof createClient>, clinicId: string, phone: string, args: { tag_name: string; tag_color?: string }) => {
   const tagName = (args.tag_name || "").trim();
@@ -1974,6 +2106,8 @@ const processFunc = async (
       return lookupMatrixPrice(sb, clinicId, "cirugia_esterilizacion_castracion", args);
     case "calculate_matrix_price":
       return lookupMatrixPrice(sb, clinicId, args.matrix_key, args);
+    case "calculate_visit_total":
+      return calculateVisitTotal(sb, clinicId, args);
     case "tag_patient":
       return tagPatient(sb, clinicId, phone, args);
     default:
@@ -2658,6 +2792,10 @@ Deno.serve(async (req) => {
           const { data: rawHistory } = await sb.from("messages")
             .select("content, direction, created_at, ai_generated, payload, message_type")
             .eq("clinic_id", clinic.id).or(`phone_number.eq.${from},phone_number.eq.+${from.replace(/^\+/, "")}`)
+            // Solo conversaciones recientes: con el historial de meses atrás la IA
+            // repetía sus propias cotizaciones viejas (y erróneas) en vez de aplicar
+            // las reglas vigentes (corte de uñas "$6.000 total", 2026-12-03).
+            .gte("created_at", new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString())
             .order("created_at", { ascending: false }).limit(20);
           const history = (rawHistory || []).reverse();
 
@@ -3005,7 +3143,9 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
                 "varios", "varias", "mis gatos", "mis perros",
                 "2 gatos", "3 gatos", "4 gatos", "2 perros", "3 perros", "4 perros",
                 "dos gatos", "tres gatos", "cuatro gatos", "dos perros", "tres perros", "cuatro perros",
-                "alizin", "preñ", "monta"];
+                "alizin", "preñ", "monta",
+                // Servicios que NO se realizan: mini los inventaba (baño cotizado en $15.000).
+                "baño", "bano", "bañar", "banar", "peluquer", "estétic", "estetic", "corte de pelo", "rapado", "grooming"];
               const medicalSignals = ["cirug", "cesar", "esteril", "castra", "vacun", "antirrabi", "octuple", "sextuple", "triple felina",
                 "puppy", "leucemia felina", "perrera", "destartraje", "sedaci", "ecograf", "radiograf", "eutan",
                 // Triaje / síntomas — la IA en mini es más floja acá (deriva con lenguaje ambiguo,
@@ -3124,6 +3264,17 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
             && !allFuncResults.some(r => (r.name === "calculate_matrix_price" || r.name === "calculate_surgery_price") && r.result?.success)
             && priceCorrections < 1;
 
+          // Tercera respuesta rota: cotizar corte de uñas / desparasitación con un
+          // monto sin pasar por calculate_visit_total (el modelo daba "$6.000 total").
+          let visitTotalCorrections = 0;
+          const needsVisitTotalCorrection = () =>
+            VISIT_MINIMUM_CLINICS.includes(clinic.id) && !!assistant?.content
+            && !(assistant.tool_calls?.length > 0) && !assistant.function_call
+            && /u[ñn]a|desparasit|antiparasit/i.test(assistant.content)
+            && /\$\s?\d/.test(assistant.content)
+            && !allFuncResults.some(r => r.name === "calculate_visit_total" && r.result?.success)
+            && visitTotalCorrections < 1;
+
           const needsCoordinationCorrection = () =>
             isCoordinatorClinic && !!assistant?.content
             && !(assistant.tool_calls?.length > 0) && !assistant.function_call
@@ -3133,7 +3284,7 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
 
           while (
             assistant && maxCalls > 0 &&
-            (assistant.function_call || (assistant.tool_calls && assistant.tool_calls.length > 0) || needsCoordinationCorrection() || needsPriceCorrection())
+            (assistant.function_call || (assistant.tool_calls && assistant.tool_calls.length > 0) || needsCoordinationCorrection() || needsPriceCorrection() || needsVisitTotalCorrection())
           ) {
             if (assistant.tool_calls?.length > 0 || assistant.function_call) {
               msgs.push({ ...assistant, role: "assistant" });
@@ -3152,6 +3303,14 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
                 allFuncResults.push({ name: fnName, result });
                 msgs.push({ role: "function", name: fnName, content: JSON.stringify(result) });
               }
+            } else if (needsVisitTotalCorrection()) {
+              visitTotalCorrections++;
+              msgs.push({ role: "assistant", content: assistant.content });
+              msgs.push({
+                role: "system",
+                content: "Tu respuesta anterior dio un valor para una visita con corte de uñas y/o desparasitación sin usar calculate_visit_total. Esos totales NUNCA se calculan a mano (hay piso de traslado y mínimo de $15.000 por visita). Llama AHORA a calculate_visit_total con todos los servicios de la visita, la cantidad de mascotas y el recargo normal de traslado (radio urbano/Tramo A = 0; si no tienes la ubicación, 0 y location_known=false), y responde usando EXCLUSIVAMENTE el total que devuelva. Si falta el peso de la mascota, pídeselo.",
+              });
+              await debugLog(sb, "[VISIT TOTAL GAP] Forzando reintento con calculate_visit_total", { phone: from, clinicId: clinic.id, originalReply: assistant.content });
             } else if (needsPriceCorrection()) {
               priceCorrections++;
               msgs.push({ role: "assistant", content: assistant.content });
@@ -3197,6 +3356,14 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
           }
 
           let reply = assistant?.content;
+          // Mensaje fijo cuando la solicitud quedó con la coordinadora (texto pedido por
+          // Claudia, 2026-12-03): la respuesta libre de la IA generaba confusión sobre si
+          // la hora ya estaba agendada. Configurable por clínica.
+          const coordinationSentThisTurn = allFuncResults.some(
+            r => r.name === "request_scheduling_coordination" && r.result?.success === true,
+          );
+          const fixedAck = String((clinic as any).coordination_ack_message || "").trim();
+          if (coordinationSentThisTurn && fixedAck) reply = fixedAck;
           if (!reply) {
             // Llamada exitosa a OpenAI (res.ok) pero sin content final — normalmente
             // porque el tool loop agotó las 5 iteraciones sin llegar a una respuesta
