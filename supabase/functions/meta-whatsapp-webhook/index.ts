@@ -1792,13 +1792,24 @@ const requestSchedulingCoordination = async (
     const clinicTz = clinic?.timezone || "America/Santiago";
     const dayKeyEn = (offsetDays: number) =>
       new Date(Date.now() + offsetDays * 86400000).toLocaleDateString("en-US", { timeZone: clinicTz, weekday: "long" }).toLowerCase();
-    const isDayClosed = (key: string) => {
-      const h = (clinic?.working_hours || {})[key];
+    const dateIso = (offsetDays: number) =>
+      new Date(Date.now() + offsetDays * 86400000).toLocaleDateString("sv-SE", { timeZone: clinicTz });
+    // Excepciones por fecha (configurables sin deploy en logistics_config):
+    // extra_open_dates  = días que se atienden aunque working_hours diga cerrado (ej. un sábado puntual)
+    // extra_closed_dates = días que NO se atienden aunque working_hours diga abierto (ej. cierre temporal)
+    const lc = (clinic?.logistics_config || {}) as any;
+    const extraOpen: string[] = Array.isArray(lc.extra_open_dates) ? lc.extra_open_dates : [];
+    const extraClosed: string[] = Array.isArray(lc.extra_closed_dates) ? lc.extra_closed_dates : [];
+    const isDayClosed = (offsetDays: number) => {
+      const iso = dateIso(offsetDays);
+      if (extraClosed.includes(iso)) return true;
+      if (extraOpen.includes(iso)) return false;
+      const h = (clinic?.working_hours || {})[dayKeyEn(offsetDays)];
       return !h || h.closed === true || h.enabled === false;
     };
     const mentioned: { closed: boolean }[] = [];
-    if (/\bhoy\b/.test(availLower)) mentioned.push({ closed: isDayClosed(dayKeyEn(0)) });
-    if (/\bmañana\b/.test(availLower)) mentioned.push({ closed: isDayClosed(dayKeyEn(1)) });
+    if (/\bhoy\b/.test(availLower)) mentioned.push({ closed: isDayClosed(0) });
+    if (/\bmañana\b/.test(availLower)) mentioned.push({ closed: isDayClosed(1) });
     if (mentioned.length > 0 && mentioned.every((d) => d.closed)) {
       return { success: false, message: "FALTA_DISPONIBILIDAD_VALIDA: El tutor solo ofreció \"hoy\" y/o \"mañana\", pero la clínica no atiende ese/esos día(s) (está cerrada). Dile con claridad que ese día no hay atención y pídele una alternativa de día hábil real — luego vuelve a llamar a esta función con la nueva disponibilidad. Si el caso es realmente urgente y no puede esperar ningún día hábil, usa escalate_to_human en su lugar." };
     }
