@@ -8417,3 +8417,24 @@ Dos fallos distintos, verificados en `messages`:
 - **El historial del agente no debe traer conversaciones viejas**: una respuesta propia errónea en el historial pesa más que la regla.
 - **Un precio que solo vive en el inventario es invisible para la IA**: o se pasa a `clinic_services`, o la herramienta lo lee del inventario.
 - **"Consulta" en español suele significar "pregunta"**: no usarla sola como señal de servicio médico.
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 123, 2026-12-05) — commit `137d1bf`
+
+### Cierre temporal 5–8 dic + sábado 12 excepcional (Animalgrace, ambas sucursales)
+- **`ai_behavior_rules`** (ambas): bloque "AVISO TEMPORAL — FUERA DE SERVICIO HASTA EL MIÉRCOLES 9 DE DICIEMBRE" al inicio. Sin atención del 5 al 8, solo fechas desde el 9, sábado 12 abierto en Linares y Santiago. Urgencia real → `escalate_to_human`. Respaldo en `prompt_backups` label `pre_cierre_dic_2026_12_05`.
+- **Fechas excepcionales configurables sin deploy** — `clinic_settings.logistics_config`:
+  ```json
+  {"extra_open_dates": ["2026-12-12"], "extra_closed_dates": ["2026-12-05","2026-12-06","2026-12-07","2026-12-08"]}
+  ```
+- **`meta-whatsapp-webhook`** (guard "hoy/mañana" de `requestSchedulingCoordination`): un día se considera cerrado si está en `extra_closed_dates`; abierto si está en `extra_open_dates`; si no, se usa `working_hours`. Así el viernes 11 "mañana" (sáb 12) se acepta, y "hoy/mañana" entre el 5 y el 8 se rechaza en código. Probado con 6 casos aislados.
+- `ycloud-whatsapp-webhook` no se tocó (sin tráfico).
+
+### Pendiente
+- **Domingo 13 de diciembre:** quitar el bloque temporal de `ai_behavior_rules` (ambas sucursales). Las fechas pasadas en `extra_*_dates` son inofensivas.
+- Al cierre de la sesión, `ai_auto_respond = false` en ambas sucursales.
+
+### Reglas permanentes
+- **Feriados, cierres y aperturas excepcionales se cargan en `logistics_config.extra_closed_dates` / `extra_open_dates`** (formato `YYYY-MM-DD`, zona de la clínica), no en código. Además, avisar en `ai_behavior_rules` para que la IA lo comunique.
+- Hoy solo el guard de "hoy/mañana" lee estas listas; la generación de horarios (`get_available_slots`) no las considera (en modo coordinadora no se usa).
