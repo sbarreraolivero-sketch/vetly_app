@@ -8438,3 +8438,22 @@ Dos fallos distintos, verificados en `messages`:
 ### Reglas permanentes
 - **Feriados, cierres y aperturas excepcionales se cargan en `logistics_config.extra_closed_dates` / `extra_open_dates`** (formato `YYYY-MM-DD`, zona de la clínica), no en código. Además, avisar en `ai_behavior_rules` para que la IA lo comunique.
 - Hoy solo el guard de "hoy/mañana" lee estas listas; la generación de horarios (`get_available_slots`) no las considera (en modo coordinadora no se usa).
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 124, 2026-12-09)
+
+### Cotizaciones erróneas tras la sesión 122 — 4 causas (`meta-whatsapp-webhook`)
+Reporte con 3 capturas: 2 antirrábicas en $15.000 (Talca), corte de uñas con sedación 25 kg en $15.000 (Macul), y "la última visita que podemos agendar comienza a las 18:00" a una tutora que solo quería reagendar.
+
+1. **El corrector `[VISIT TOTAL GAP]` usaba `/u[ñn]a|desparasit/`**, y `u[ñn]a` coincide con **"una"** ("una consulta", "una vacuna"). Se activaba en casi cualquier respuesta con un precio (decenas por día en `debug_logs`: consultas, vacunas, destartrajes, castraciones) y obligaba a pasar por `calculate_visit_total`. Ahora: `/uñas?|corte de u[ñn]as|cortar(le)? (las )?u[ñn]as|desparasit|antiparasit|simparica/`. Probado con 8 textos reales.
+2. **`calculate_visit_total` aceptaba visitas sin uñas ni desparasitación** y les aplicaba el mínimo de $15.000. Ahora devuelve `success:false` si ningún item es `corte_unas`/`desparasitacion_*`.
+3. **La sedación no contaba como otro servicio**: se agregó `sedac|sedar|anestes|tranquiliz` al detector. El mensaje de éxito ya no dice "incluye TODOS los servicios", sino que avisa que el total está incompleto si falta alguno.
+4. **`lastSlotNote` (modo coordinadora)** ya no indica decir "la última visita comienza a las 18:00", salvo que el tutor pida explícitamente una hora posterior.
+
+**Ayuno:** el fix de la sesión 107 había quedado a medias. `Protocolo_de_Destartraje`, `Protocolo_de_Sedación_a_Domicilio` y `POLITICAS_GENERALES_Y_CONDICIONES_SERVICIO` (ambas sucursales) decían "6 a 8 horas" para todos → ahora perros 8 a 12 h, gatos 6 a 8 h. Respaldo en `prompt_backups`, label `pre_fix_ayuno_destartraje_sedacion_2026_12_09`. Se conservó `updated_at` para no alterar el top-5 del resumen de KB.
+
+### Reglas permanentes
+- **En regex en español, nunca `u[ñn]a` para "uña"**: coincide con "una". Usar `uñas?` con ñ literal, o la frase completa "corte de unas".
+- **Un corrector que fuerza una herramienta debe medirse contra `debug_logs` reales en los días siguientes**: si se dispara decenas de veces al día en temas ajenos, el patrón está mal.
+- **Una herramienta de cálculo debe rechazar entradas fuera de su alcance**, no devolver un total con sus reglas propias (mínimos, pisos).

@@ -2037,6 +2037,9 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
   }
 
   const simple = ["corte_unas", "desparasitacion_interna", "desparasitacion_externa"];
+  if (!items.some((it) => simple.includes(it.service))) {
+    return { success: false, message: "Esta calculadora es SOLO para visitas que incluyen corte de uñas o desparasitación. Esta visita no incluye ninguno: entrega el precio de lista de cada servicio (Lista Oficial de Servicios) más el recargo de traslado que corresponda, sin aplicar el mínimo de esta herramienta." };
+  }
   const onlySimple = items.every((it) => simple.includes(it.service));
   const onlyNails = items.every((it) => it.service === "corte_unas");
 
@@ -2050,7 +2053,7 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
       .map((m: any) => typeof m.content === "string" ? m.content
         : Array.isArray(m.content) ? m.content.map((c: any) => c?.text || "").join(" ") : "")
       .join(" ").toLowerCase();
-    const otherService = /vacun|antirr[aá]bic|s[eé]xtuple|[oó]ctuple|triple felina|leucemia|puppy|consulta m[eé]dica|consulta veterinaria|control (m[eé]dico|sano|general)|revis|chequeo|examen|ex[aá]menes|microchip|chip|certificado|destartraje|limpieza dental/.exec(userText);
+    const otherService = /vacun|antirr[aá]bic|s[eé]xtuple|[oó]ctuple|triple felina|leucemia|puppy|consulta m[eé]dica|consulta veterinaria|control (m[eé]dico|sano|general)|revis|chequeo|examen|ex[aá]menes|microchip|chip|certificado|destartraje|limpieza dental|sedac|sedar|anestes|tranquiliz/.exec(userText);
     if (otherService) {
       return {
         success: false,
@@ -2068,7 +2071,7 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
 
   const fmt = (n: number) => `$${n.toLocaleString("es-CL")}`;
   const message = [
-    `TOTAL FINAL DE LA VISITA: ${fmt(total)}. Ya incluye TODOS los servicios de items y el traslado: entrégalo como el total a pagar y NO le sumes nada más.`,
+    `TOTAL FINAL DE LA VISITA: ${fmt(total)}. Incluye SOLO los servicios que pasaste en items y el traslado. Si el tutor pidió algún otro servicio que no está en items, este total está INCOMPLETO: vuelve a llamar incluyéndolo. Si está completo, entrégalo como el total a pagar y NO le sumes nada más.`,
     minimumApplied ? `Explica que la visita a domicilio tiene un valor mínimo de ${fmt(VISIT_MINIMUM_TOTAL)}, por eso el total es ${fmt(total)}. NUNCA presentes ${fmt(servicesSum)} como el total.` : "",
     args.location_known ? "" : "Aún no tienes la ubicación exacta: aclara que el total se confirma con el pin de ubicación y que fuera del radio urbano podría ser mayor.",
     missingWeight.length ? "No tienes el peso: se asumió hasta 15 kg. Si el tutor indica más de 15 kg, vuelve a calcular." : "",
@@ -2984,7 +2987,7 @@ Deno.serve(async (req) => {
           // última visita que podemos agendar comienza a las 18:00 hrs. ¿Te gustaría
           // que coordinemos para esa hora hoy?" — copiado casi textual de esta nota.
           const lastSlotNote = clinic.scheduling_mode === "coordinator_approval"
-            ? `\n⚠️ ÚLTIMA CITA AGENDABLE DEL DÍA: la última visita que se puede agendar COMIENZA a las ${promptSlotCap} hrs. El equipo puede terminar más tarde, pero NO se agenda ninguna visita que empiece después de esa hora — la hora de "cierre" de arriba NO es la última hora agendable. Este dato es SOLO un límite que tú debes respetar al reunir la disponibilidad del tutor: NO es un horario para ofrecer. En esta clínica los horarios los decide la coordinadora (ver Sección 10), así que TERMINANTEMENTE PROHIBIDO proponerle al tutor una hora concreta —incluidas las ${promptSlotCap}— o preguntarle si "coordinamos para esa hora". Si el tutor solo puede después de las ${promptSlotCap}, dile con claridad "la última visita que agendamos comienza a las ${promptSlotCap} hrs" y pídele qué otros días y rangos DENTRO de ese margen le acomodan, para enviárselos a la coordinadora.`
+            ? `\n⚠️ ÚLTIMA CITA AGENDABLE DEL DÍA: la última visita que se puede agendar COMIENZA a las ${promptSlotCap} hrs. El equipo puede terminar más tarde, pero NO se agenda ninguna visita que empiece después de esa hora — la hora de "cierre" de arriba NO es la última hora agendable. Este dato es SOLO un límite que tú debes respetar al reunir la disponibilidad del tutor: NO es un horario para ofrecer. En esta clínica los horarios los decide la coordinadora (ver Sección 10), así que TERMINANTEMENTE PROHIBIDO proponerle al tutor una hora concreta —incluidas las ${promptSlotCap}— o preguntarle si "coordinamos para esa hora". NO menciones este límite salvo que el tutor pida EXPLÍCITAMENTE una hora posterior a las ${promptSlotCap}; solo en ese caso explícale que la última visita comienza a las ${promptSlotCap} hrs y pídele otros días/rangos dentro de ese margen. Si pide cambiar o reagendar una cita, no hables de horarios límite: reúne su nueva disponibilidad.`
             : `\n⚠️ ÚLTIMA CITA AGENDABLE DEL DÍA: la última visita que se puede agendar COMIENZA a las ${promptSlotCap} hrs. El equipo puede terminar de atender más tarde, pero NO se agenda ninguna visita que empiece después de esa hora. La hora de "cierre" de arriba NO es la última hora agendable. TERMINANTEMENTE PROHIBIDO ofrecer, prometer o enviar en la solicitud de agenda cualquier horario posterior a las ${promptSlotCap}. Si el tutor solo puede después de las ${promptSlotCap}, dile con claridad: "La última visita que agendamos comienza a las ${promptSlotCap} hrs" y ofrece esa hora o un día alternativo — nunca insinúes que se puede más tarde.`;
 
           // Survey feedback context
@@ -3341,7 +3344,9 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
           const needsVisitTotalCorrection = () =>
             VISIT_MINIMUM_CLINICS.includes(clinic.id) && !!assistant?.content
             && !(assistant.tool_calls?.length > 0) && !assistant.function_call
-            && /u[ñn]a|desparasit|antiparasit/i.test(assistant.content)
+            // OJO: nunca /u[ñn]a/ — coincide con "una" ("una consulta", "una vacuna")
+            // y forzaba la calculadora en casi cualquier cotización (bug 2026-12-09).
+            && /uñas?|corte de u[ñn]as|cortar(le)? (las )?u[ñn]as|desparasit|antiparasit|simparica/i.test(assistant.content)
             && /\$\s?\d/.test(assistant.content)
             && !allFuncResults.some(r => r.name === "calculate_visit_total" && r.result?.success)
             && visitTotalCorrections < 1;
