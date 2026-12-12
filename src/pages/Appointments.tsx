@@ -828,6 +828,12 @@ export default function Appointments() {
             const safePatientName = (newAppointment.patient_name || '').trim() || 'Sin nombre'
             const safeEmail = (newAppointment.email || '').trim() || null
 
+            // Si no se eligió tutor/mascota del buscador, se enlazan igual por teléfono
+            // (tutor ya registrado) y por nombre (mascota de ese tutor).
+            const autoLinks = resolveApptLinks({ tutor_id: newAppointment.tutor_id, pet_id: newAppointment.pet_id, phone_number: normalizedPhone, patient_name: safePatientName })
+            const linkTutorId = newAppointment.tutor_id || autoLinks.tutorId
+            const linkPetId = newAppointment.pet_id || (linkTutorId === autoLinks.tutorId ? autoLinks.petId : null)
+
             let appointmentId = editingId
             let googleEventId = null
 
@@ -844,8 +850,8 @@ export default function Appointments() {
                     professional_id: (newAppointment.professional_id && newAppointment.professional_id.length > 20) ? newAppointment.professional_id : null,
                     address: newAppointment.address,
                     address_references: newAppointment.address_references,
-                    tutor_id: newAppointment.tutor_id,
-                    pet_id: newAppointment.pet_id
+                    tutor_id: linkTutorId,
+                    pet_id: linkPetId
                 }
                 
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -876,8 +882,8 @@ export default function Appointments() {
                     professional_id: (newAppointment.professional_id && newAppointment.professional_id.length > 20) ? newAppointment.professional_id : null,
                     address: newAppointment.address,
                     address_references: newAppointment.address_references,
-                    tutor_id: newAppointment.tutor_id,
-                    pet_id: newAppointment.pet_id
+                    tutor_id: linkTutorId,
+                    pet_id: linkPetId
                 }
 
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -911,12 +917,12 @@ export default function Appointments() {
 
             // El correo queda guardado en la cita, y se propaga a la ficha del
             // tutor para que aparezca como dato de contacto (TutorDetails/Tutors).
-            if (safeEmail && newAppointment.tutor_id) {
+            if (safeEmail && linkTutorId) {
                 // eslint-disable-next-line @typescript-eslint/no-explicit-any
                 void (supabase as any)
                     .from('tutors')
                     .update({ email: safeEmail })
-                    .eq('id', newAppointment.tutor_id)
+                    .eq('id', linkTutorId)
                     .then(({ error: tutorEmailError }: { error: unknown }) => {
                         if (tutorEmailError) console.error('Error syncing tutor email:', tutorEmailError)
                     })

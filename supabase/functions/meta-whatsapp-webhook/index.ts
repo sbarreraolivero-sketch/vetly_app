@@ -1352,8 +1352,38 @@ const createAppt = async (
     }
   }
 
+  // Enlazar la cita con el tutor ya registrado (mismo teléfono, solo dígitos) y con su
+  // mascota (por nombre). Antes la IA guardaba solo nombre/teléfono como texto y la cita
+  // quedaba sin vínculo a la ficha hasta que alguien la completaba.
+  let linkTutorId: string | null = null;
+  let linkPetId: string | null = null;
+  try {
+    if (normalizedPhone.length >= 8) {
+      const { data: tutorRows } = await sb.from("tutors")
+        .select("id, name, created_at, patients(id, name, death_date)")
+        .eq("clinic_id", clinicId).eq("phone_number", normalizedPhone);
+      const isReal = (n: string | null) => !!n && n.trim() !== "" && n.trim() !== "Sin nombre";
+      const sorted = (tutorRows || []).slice().sort((a: any, b: any) =>
+        (Number(isReal(b.name)) - Number(isReal(a.name))) ||
+        ((b.patients?.length || 0) - (a.patients?.length || 0)) ||
+        String(a.created_at).localeCompare(String(b.created_at)));
+      const t: any = sorted[0];
+      if (t) {
+        linkTutorId = t.id;
+        const norm = (x: string | null | undefined) => (x || "").toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, " ").trim();
+        const pets = (t.patients || []).filter((p: any) => !p.death_date);
+        const wanted = norm(args.patient_name);
+        linkPetId = pets.find((p: any) => norm(p.name) === wanted)?.id || null;
+        if (!linkPetId && (wanted === "" || wanted === "sin nombre") && pets.length === 1) linkPetId = pets[0].id;
+      }
+    }
+  } catch (e) { console.error("[createAppt] No se pudo enlazar tutor/mascota:", e); }
+
   const { data, error } = await sb.from("appointments").insert({
     clinic_id: clinicId,
+    tutor_id: linkTutorId,
+    pet_id: linkPetId,
+    patient_id: linkPetId,
     patient_name: args.patient_name,
     tutor_name: args.tutor_name || tutorGeo?.name || null,
     phone_number: normalizedPhone,
