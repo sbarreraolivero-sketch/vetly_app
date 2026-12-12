@@ -8457,3 +8457,23 @@ Reporte con 3 capturas: 2 antirrábicas en $15.000 (Talca), corte de uñas con s
 - **En regex en español, nunca `u[ñn]a` para "uña"**: coincide con "una". Usar `uñas?` con ñ literal, o la frase completa "corte de unas".
 - **Un corrector que fuerza una herramienta debe medirse contra `debug_logs` reales en los días siguientes**: si se dispara decenas de veces al día en temas ajenos, el patrón está mal.
 - **Una herramienta de cálculo debe rechazar entradas fuera de su alcance**, no devolver un total con sus reglas propias (mínimos, pisos).
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 125, 2026-12-12) — commit `5f71612`
+
+### Tutores nuevos que no aparecían (Tutores, Citas, Finanzas)
+- **Causa:** el webhook de Meta crea un tutor mínimo "Sin nombre" por cada contacto nuevo (atribución CTWA/referidos). Ya eran ~1.040 vacíos (sin mascotas, citas ni ventas). Santiago llegó a 1.076 tutores y **PostgREST corta en 1.000 filas sin avisar**: `get_unified_contacts` (sin ORDER BY) y el buscador de `NewIncomeForm` (`.order('name')`) dejaban fuera a los nuevos / alfabéticamente tardíos. Pacientes además tenía `.limit(500)`.
+- **Fix:** migración `20261212150000`: `get_unified_contacts` oculta los "Sin nombre" vacíos y ordena por `created_at DESC` (Linares 423, Santiago 509). Helper `fetchAllRows()` en `src/lib/supabase.ts` (pagina de a 1.000) usado en Tutores, Citas, Estética, Pacientes y el buscador de tutor de Finanzas. Citas invalida `appointments-tutors`/`unified-contacts`/`patients-with-tutor` al guardar y al completar (el trigger crea tutor + mascota).
+- **No se borraron** los tutores "Sin nombre": guardan `ctwa_clid`/atribución CAPI.
+
+### Otros
+- Pacientes: el nombre del tutor abre su ficha (`/app/tutors?t=<id>`).
+- PatientProfile: botón "Editar" reutiliza `PetForm`; `PetForm` ya no fuerza `status='alive'` al editar.
+- Settings → modal de servicio: cuerpo scrolleable y botones fijos abajo (en móvil el botón Guardar quedaba fuera de pantalla).
+- **IA:** mini dijo que el martes 15-dic "no es día hábil". `meta-whatsapp-webhook` ahora inyecta en el bloque dinámico un **calendario de 14 días** (día de la semana + "se atiende"/"CERRADO", respetando `working_hours` y `extra_open/closed_dates`) y prohíbe calcular el día de la semana.
+- Datos Santiago (citas 11-dic): "Chimuelo y Rasputín" separado en dos felinos (6 / 6,6 kg) con Triple felina + Antirrábica; Chica (Luis Caamaño) canino 4,7 kg con Sextuple. Vacunas sin `next_dose_date` (sin recordatorio automático).
+
+### Reglas permanentes
+- **Toda lista que pueda pasar de 1.000 filas se trae con `fetchAllRows`** y orden determinístico; PostgREST trunca en silencio.
+- **No calcular días de la semana en el modelo**: darle la lista ya resuelta.
