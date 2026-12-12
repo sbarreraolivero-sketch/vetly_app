@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { createPortal } from 'react-dom'
 import { format } from 'date-fns'
@@ -243,16 +244,70 @@ export default function Appointments() {
     const { data: patients = [], isLoading: patientsLoading } = useQuery<any[]>({
         queryKey: ['patients', clinicIdForQueries],
         queryFn: async () => {
-            const { data, error } = await supabase
+            return await fetchAllRows<any>(() => supabase
                 .from('patients')
                 .select('*')
                 .eq('clinic_id', clinicIdForQueries as string)
                 .order('name')
-            if (error) throw error
-            return data || []
+                .order('id'))
         },
         enabled: !!clinicIdForQueries,
     })
+
+    // Misma consulta (y caché) que la página Tutores: trae id + teléfono de cada tutor
+    // registrado, para reconocer en la agenda a un cliente antiguo por su teléfono
+    // aunque la cita (p. ej. creada por la IA) no venga enlazada con tutor_id.
+    const { data: tutorContacts = [] } = useQuery<any[]>({
+        queryKey: ['unified-contacts', clinicIdForQueries],
+        queryFn: async () => {
+            const data = await fetchAllRows<any>(() => (supabase as any).rpc('get_unified_contacts', { p_clinic_id: clinicIdForQueries }))
+            return (data || []).filter((c: any) => c.type === 'tutor')
+        },
+        enabled: !!clinicIdForQueries,
+    })
+
+    const navigate = useNavigate()
+    const digitsOf = (p?: string | null) => (p || '').replace(/\D/g, '')
+    const normName = (n?: string | null) => (n || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim()
+
+    const tutorLinkIndex = React.useMemo(() => {
+        const byId = new Map<string, any>()
+        const byDigits = new Map<string, any>()
+        for (const t of tutorContacts) {
+            byId.set(t.id, t)
+            const d = digitsOf(t.phone_number)
+            if (d.length < 8) continue
+            const prev = byDigits.get(d)
+            const isReal = (x: any) => !!x?.name && x.name.trim() !== '' && x.name.trim() !== 'Sin nombre'
+            if (!prev || (!isReal(prev) && isReal(t))) byDigits.set(d, t)
+        }
+        const petsByTutor = new Map<string, any[]>()
+        for (const p of patients) {
+            if (!p.tutor_id || p.death_date) continue
+            const arr = petsByTutor.get(p.tutor_id) || []
+            arr.push(p)
+            petsByTutor.set(p.tutor_id, arr)
+        }
+        return { byId, byDigits, petsByTutor }
+    }, [tutorContacts, patients])
+
+    /** Tutor y mascota registrados de una cita: por tutor_id/pet_id si vienen,
+     *  si no por teléfono (tutor) y por nombre dentro de sus mascotas (paciente). */
+    const resolveApptLinks = (a: any): { tutorId: string | null; petId: string | null } => {
+        let tutorId: string | null = a.tutor_id && tutorLinkIndex.byId.has(a.tutor_id) ? a.tutor_id : null
+        if (!tutorId) {
+            const d = digitsOf(a.phone_number)
+            if (d.length >= 8) tutorId = tutorLinkIndex.byDigits.get(d)?.id || null
+        }
+        let petId: string | null = a.pet_id || a.patient_id || null
+        if (!petId && tutorId) {
+            const pets = tutorLinkIndex.petsByTutor.get(tutorId) || []
+            const n = normName(a.patient_name)
+            petId = pets.find(p => normName(p.name) === n)?.id || null
+            if (!petId && (n === '' || n === 'sin nombre') && pets.length === 1) petId = pets[0].id
+        }
+        return { tutorId, petId }
+    }
 
     const dataLoading = apptsLoading || servicesLoading || professionalsLoading || tutorsLoading || patientsLoading
 
@@ -588,6 +643,7 @@ export default function Appointments() {
                 queryClient.invalidateQueries({ queryKey: ['appointments-tutors', clinicIdForQueries] })
                 queryClient.invalidateQueries({ queryKey: ['unified-contacts', clinicIdForQueries] })
                 queryClient.invalidateQueries({ queryKey: ['patients-with-tutor', clinicIdForQueries] })
+                queryClient.invalidateQueries({ queryKey: ['patients', clinicIdForQueries] })
             }
 
             // Sync with Google Calendar on cancel
@@ -1464,8 +1520,8 @@ export default function Appointments() {
                                     professional_id: event.resource.professional_id || '',
                                     address: event.resource.address || '',
                                     address_references: event.resource.address_references || '',
-                                    tutor_id: event.resource.tutor_id || null,
-                                    pet_id: event.resource.pet_id || null
+                                    tutor_id: resolveApptLinks(event.resource).tutorId,
+                                    pet_id: resolveApptLinks(event.resource).petId
                                 })
                                 setShowModal(true)
                             }}
@@ -1497,8 +1553,8 @@ export default function Appointments() {
                                     professional_id: event.resource.professional_id || '',
                                     address: event.resource.address || '',
                                     address_references: event.resource.address_references || '',
-                                    tutor_id: event.resource.tutor_id || null,
-                                    pet_id: event.resource.pet_id || null
+                                    tutor_id: resolveApptLinks(event.resource).tutorId,
+                                    pet_id: resolveApptLinks(event.resource).petId
                                 })
                                 setShowModal(true)
                             }}
@@ -1538,8 +1594,8 @@ export default function Appointments() {
                                     professional_id: event.resource.professional_id || '',
                                     address: event.resource.address || '',
                                     address_references: event.resource.address_references || '',
-                                    tutor_id: event.resource.tutor_id || null,
-                                    pet_id: event.resource.pet_id || null
+                                    tutor_id: resolveApptLinks(event.resource).tutorId,
+                                    pet_id: resolveApptLinks(event.resource).petId
                                 })
                                 setShowModal(true)
                             }}
@@ -1589,7 +1645,23 @@ export default function Appointments() {
                                         )}
                                     >
                                         <td className="py-4 px-6 text-sm font-medium text-charcoal">
-                                            {appointment.tutor_name || 'Desconocido'}
+                                            {(() => {
+                                                const { tutorId } = resolveApptLinks(appointment)
+                                                if (!tutorId) return appointment.tutor_name || 'Desconocido'
+                                                return (
+                                                    <div className="flex flex-col items-start gap-0.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => { e.stopPropagation(); navigate(`/app/tutors?t=${tutorId}`, { state: { fromList: true } }) }}
+                                                            className="text-left font-medium text-primary-700 underline decoration-primary-300 underline-offset-2 hover:text-primary-900"
+                                                            title="Ver ficha del tutor"
+                                                        >
+                                                            {appointment.tutor_name || tutorLinkIndex.byId.get(tutorId)?.name || 'Tutor'}
+                                                        </button>
+                                                        <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-50 border border-emerald-100 rounded px-1.5 py-0.5">Cliente registrado</span>
+                                                    </div>
+                                                )
+                                            })()}
                                         </td>
                                         <td className="py-4 px-6">
                                             <div className="flex items-center gap-3">
@@ -1597,7 +1669,21 @@ export default function Appointments() {
                                                     <User className="w-5 h-5 text-charcoal/50" />
                                                 </div>
                                                 <div>
-                                                    <p className="font-medium text-charcoal">{appointment.patient_name}</p>
+                                                    {(() => {
+                                                        const { petId } = resolveApptLinks(appointment)
+                                                        return petId ? (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => { e.stopPropagation(); navigate(`/app/patients/${petId}`) }}
+                                                                className="font-medium text-primary-700 underline decoration-primary-300 underline-offset-2 hover:text-primary-900 text-left"
+                                                                title="Ver ficha del paciente"
+                                                            >
+                                                                {appointment.patient_name || 'Paciente'}
+                                                            </button>
+                                                        ) : (
+                                                            <p className="font-medium text-charcoal">{appointment.patient_name}</p>
+                                                        )
+                                                    })()}
                                                     <p className="text-sm text-charcoal/50 flex items-center gap-1">
                                                         <Phone className="w-3 h-3" />
                                                         {formatPhoneNumber(appointment.phone_number)}
@@ -1697,8 +1783,8 @@ export default function Appointments() {
                                                                             professional_id: appointment.professional_id || '',
                                                                             address: appointment.address || '',
                                                                             address_references: appointment.address_references || '',
-                                                                            tutor_id: appointment.tutor_id || null,
-                                                                            pet_id: appointment.pet_id || null
+                                                                            tutor_id: resolveApptLinks(appointment).tutorId,
+                                                                            pet_id: resolveApptLinks(appointment).petId
                                                                         })
                                                                         setShowModal(true) // Open modal
                                                                     }}
@@ -1748,10 +1834,37 @@ export default function Appointments() {
                                         </div>
                                         <div className="min-w-0 flex-1">
                                             <div className="flex flex-col">
-                                                <p className="text-[10px] font-bold text-primary-600 uppercase tracking-widest mb-0.5">Tutor: {appointment.tutor_name || 'Desconocido'}</p>
-                                                <p className="font-bold text-charcoal truncate text-sm sm:text-base leading-tight">
-                                                    {appointment.patient_name}
-                                                </p>
+                                                {(() => {
+                                                    const { tutorId, petId } = resolveApptLinks(appointment)
+                                                    return (
+                                                        <>
+                                                            {tutorId ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => navigate(`/app/tutors?t=${tutorId}`, { state: { fromList: true } })}
+                                                                    className="text-left text-[10px] font-bold text-primary-700 uppercase tracking-widest mb-0.5 underline decoration-primary-300 underline-offset-2"
+                                                                >
+                                                                    Tutor: {appointment.tutor_name || tutorLinkIndex.byId.get(tutorId)?.name || 'Ver ficha'} · Cliente registrado
+                                                                </button>
+                                                            ) : (
+                                                                <p className="text-[10px] font-bold text-primary-600 uppercase tracking-widest mb-0.5">Tutor: {appointment.tutor_name || 'Desconocido'}</p>
+                                                            )}
+                                                            {petId ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => navigate(`/app/patients/${petId}`)}
+                                                                    className="text-left font-bold text-primary-700 truncate text-sm sm:text-base leading-tight underline decoration-primary-300 underline-offset-2"
+                                                                >
+                                                                    {appointment.patient_name || 'Paciente'}
+                                                                </button>
+                                                            ) : (
+                                                                <p className="font-bold text-charcoal truncate text-sm sm:text-base leading-tight">
+                                                                    {appointment.patient_name}
+                                                                </p>
+                                                            )}
+                                                        </>
+                                                    )
+                                                })()}
                                             </div>
                                             <div className="flex flex-col gap-1 mt-1">
                                                 <p className="text-xs font-bold sm:text-xs text-charcoal/40 flex items-center gap-1">
@@ -1871,8 +1984,8 @@ export default function Appointments() {
                                                     professional_id: appointment.professional_id || '',
                                                     address: appointment.address || '',
                                                     address_references: appointment.address_references || '',
-                                                    tutor_id: appointment.tutor_id || null,
-                                                    pet_id: appointment.pet_id || null
+                                                    tutor_id: resolveApptLinks(appointment).tutorId,
+                                                    pet_id: resolveApptLinks(appointment).petId
                                                 })
                                                 setShowModal(true)
                                             }
