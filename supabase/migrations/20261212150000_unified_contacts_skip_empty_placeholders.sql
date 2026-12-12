@@ -1,0 +1,5 @@
+-- get_unified_contacts: oculta los tutores "Sin nombre" vacíos que crea el webhook
+-- (sin mascotas, citas ni ventas) y ordena por created_at DESC. Con ~1.000 de esos
+-- registros, Santiago superaba el tope de 1.000 filas de PostgREST y los tutores
+-- recién creados quedaban fuera de Tutores/Citas.
+-- Aplicada vía MCP (unified_contacts_skip_empty_placeholders).

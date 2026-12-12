@@ -13,7 +13,7 @@ import {
     Filter,
     Upload,
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { supabase, fetchAllRows } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 
 import { TutorForm } from '@/components/patients/TutorForm'
@@ -66,10 +66,9 @@ export default function Tutors() {
     const { data: contacts = [], isLoading: loading, error, refetch } = useQuery<Contact[]>({
         queryKey: ['unified-contacts', clinicId],
         queryFn: async () => {
-            const { data, error: rpcError } = await (supabase as any).rpc('get_unified_contacts', {
+            const data = await fetchAllRows<any>(() => (supabase as any).rpc('get_unified_contacts', {
                 p_clinic_id: clinicId,
-            })
-            if (rpcError) throw rpcError
+            }))
             // Focus on tutors as CRM is no longer used
             return ((data || []) as any[]).filter((c: any) => c.type === 'tutor')
         },

@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react'
 import { X, Search, Plus, Minus, Trash2, Calculator, Percent, Tag, Package, FileText, CreditCard, PenLine, Gift, Sparkles, AlertTriangle } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { supabase, fetchAllRows } from '@/lib/supabase'
 import { cn } from '@/lib/utils'
 
 // `price` es SIEMPRE el precio unitario (el del catálogo) dentro del componente.
@@ -219,7 +219,10 @@ export function NewIncomeForm({ clinicId, onClose, onSuccess, editingIncome, def
         const loadData = async () => {
             if (!clinicId) return
             const [tutorsRes, servicesRes, productsRes, clinicRes] = await Promise.all([
-                supabase.from('tutors').select('id, name, loyalty_points, referred_by').eq('clinic_id', clinicId).order('name'),
+                // Paginado: con >1.000 tutores PostgREST corta en silencio y los de nombre
+                // alfabéticamente tardío (o recién creados) no aparecían en el buscador.
+                fetchAllRows<any>(() => supabase.from('tutors').select('id, name, loyalty_points, referred_by').eq('clinic_id', clinicId).neq('name', 'Sin nombre').order('name').order('id'))
+                    .then(data => ({ data }), () => ({ data: null })),
                 (supabase as any).from('clinic_services').select('id, name, price, linked_product_id, linked_product_qty').eq('clinic_id', clinicId).order('name'),
                 (supabase as any).from('inventory_products').select('id, name, sale_price, stock_quantity, is_for_sale').eq('clinic_id', clinicId).eq('is_active', true).order('name'),
                 (supabase as any).from('clinic_settings').select(

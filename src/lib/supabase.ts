@@ -128,3 +128,21 @@ export function assertOk<T extends { error: any }>(res: T): T {
     if (res.error) throw res.error
     return res
 }
+
+/**
+ * Trae todas las filas de una consulta paginando de 1.000 en 1.000.
+ * PostgREST corta en 1.000 filas sin avisar; usar esto para listas que pueden crecer
+ * (tutores, contactos). `build` debe devolver una consulta nueva cada vez.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export async function fetchAllRows<T = any>(build: () => any, pageSize = 1000): Promise<T[]> {
+    const out: T[] = []
+    for (let from = 0; from < 50000; from += pageSize) {
+        const { data, error } = await build().range(from, from + pageSize - 1)
+        if (error) throw error
+        const rows = (data || []) as T[]
+        out.push(...rows)
+        if (rows.length < pageSize) break
+    }
+    return out
+}

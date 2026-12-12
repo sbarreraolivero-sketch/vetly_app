@@ -8,7 +8,7 @@ import {
     Calendar,
     User
 } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { supabase, fetchAllRows } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { cn } from '@/lib/utils'
 import { SubscriptionGuard } from '@/components/auth/SubscriptionGuard'
@@ -40,15 +40,14 @@ export default function Patients() {
     const { data: patients = [], isLoading: loading } = useQuery<PatientWithTutor[]>({
         queryKey: ['patients-with-tutor', profile?.clinic_id],
         queryFn: async () => {
-            const { data, error } = await supabase
+            // Paginado completo: antes .limit(500) dejaba fuera a los pacientes más antiguos.
+            return await fetchAllRows<any>(() => supabase
                 .from('patients')
                 .select('*, tutors(id, name)')
                 .eq('clinic_id', profile!.clinic_id)
                 .is('death_date', null)
                 .order('created_at', { ascending: false })
-                .limit(500)
-            if (error) throw error
-            return (data as any) || []
+                .order('id'))
         },
         enabled: !!profile?.clinic_id,
     })
@@ -227,9 +226,21 @@ export default function Patients() {
                                             <td className="py-4 px-6">
                                                 <div className="flex items-center gap-2">
                                                     <User className="w-3.5 h-3.5 text-charcoal/30" />
-                                                    <span className="text-xs font-bold text-charcoal/80 uppercase tracking-wide">
-                                                        {patient.tutors?.name || 'Sin tutor'}
-                                                    </span>
+                                                    {patient.tutors?.id ? (
+                                                        <button
+                                                            type="button"
+                                                            onClick={(e) => {
+                                                                e.stopPropagation()
+                                                                navigate(`/app/tutors?t=${patient.tutors!.id}`, { state: { fromList: true } })
+                                                            }}
+                                                            className="text-xs font-bold text-primary-700 uppercase tracking-wide underline decoration-primary-300 underline-offset-2 hover:text-primary-900 text-left"
+                                                            title="Ver ficha del tutor"
+                                                        >
+                                                            {patient.tutors.name || 'Sin nombre'}
+                                                        </button>
+                                                    ) : (
+                                                        <span className="text-xs font-bold text-charcoal/80 uppercase tracking-wide">Sin tutor</span>
+                                                    )}
                                                 </div>
                                             </td>
                                             <td className="py-4 px-6">

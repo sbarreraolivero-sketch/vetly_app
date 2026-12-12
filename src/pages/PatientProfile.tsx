@@ -21,6 +21,7 @@ import { PrescriptionForm, Prescription } from '@/components/patients/Prescripti
 import { ConsentForm } from '@/components/patients/ConsentForm'
 import { GroomingProfileCard } from '@/components/grooming/GroomingProfileCard'
 import { PatientFiles } from '@/components/patients/PatientFiles'
+import { PetForm } from '@/components/patients/PetForm'
 import { PatientReminders } from '@/components/patients/PatientReminders'
 
 export default function PatientProfile() {
@@ -28,6 +29,7 @@ export default function PatientProfile() {
     const navigate = useNavigate()
     const location = useLocation()
     const queryClient = useQueryClient()
+    const [showEditPet, setShowEditPet] = useState(false)
     const [activeTab, setActiveTab] = useState<'history' | 'medical' | 'vaccines' | 'deworming' | 'prescriptions' | 'consents' | 'grooming' | 'files' | 'reminders'>('history')
 
     // ── Datos vía React Query — cacheados entre navegaciones (staleTime global 5 min).
@@ -418,6 +420,14 @@ export default function PatientProfile() {
                                 )}>
                                     {patient.status === 'alive' ? 'Vivo' : 'Difunto'}
                                 </span>
+                                <button
+                                    type="button"
+                                    onClick={() => setShowEditPet(true)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-silk-beige bg-white text-xs font-bold text-primary-700 hover:bg-primary-50"
+                                    title="Editar datos del paciente"
+                                >
+                                    <Edit2 className="w-3.5 h-3.5" /> Editar
+                                </button>
                             </div>
                             <p className="text-charcoal/50 font-bold text-xs uppercase tracking-widest mt-0.5">
                                 {formatSpecies(patient.species)} • {patient.breed || 'Sin raza'} • {formatSex(patient.sex)}
@@ -1290,6 +1300,21 @@ export default function PatientProfile() {
                     tutor={tutor}
                     onClose={() => setShowConsentForm(false)}
                     onSave={() => fetchConsents()}
+                />
+            )}
+
+            {showEditPet && (
+                <PetForm
+                    tutorId={(patient as any).tutor_id || tutor?.id || ''}
+                    clinicId={(patient as any).clinic_id}
+                    pet={patient}
+                    onClose={() => setShowEditPet(false)}
+                    onSave={() => {
+                        queryClient.invalidateQueries({ queryKey: ['patient-profile', id] })
+                        queryClient.invalidateQueries({ queryKey: ['patients-with-tutor'] })
+                        queryClient.invalidateQueries({ queryKey: ['tutor-pets'] })
+                        toast.success('Datos del paciente actualizados')
+                    }}
                 />
             )}
         </div>

@@ -28,7 +28,7 @@ import {
     Mail,
 } from 'lucide-react'
 import { cn, formatPhoneNumber, getStatusColor, getStatusLabel } from '@/lib/utils'
-import { supabase } from '@/lib/supabase'
+import { supabase, fetchAllRows } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { CalendarView, CalendarEvent } from '@/components/calendar/CalendarView'
 import { MobileCalendarView } from '@/components/calendar/MobileCalendarView'
@@ -205,7 +205,8 @@ export default function Appointments() {
         queryKey: ['appointments-tutors', clinicIdForQueries],
         queryFn: async () => {
             const [contactsRes, histRes] = await Promise.all([
-                (supabase as any).rpc('get_unified_contacts', { p_clinic_id: clinicIdForQueries }),
+                fetchAllRows<any>(() => (supabase as any).rpc('get_unified_contacts', { p_clinic_id: clinicIdForQueries }))
+                    .then(data => ({ data }), () => ({ data: null })),
                 supabase.from('appointments').select('tutor_name, phone_number, address, tutor_id').eq('clinic_id', clinicIdForQueries as string)
             ])
 
@@ -582,6 +583,13 @@ export default function Appointments() {
 
             console.log('Status updated successfully:', data)
 
+            // Completar una cita crea tutor + mascota por trigger: refrescar esas listas.
+            if (newStatus === 'completed') {
+                queryClient.invalidateQueries({ queryKey: ['appointments-tutors', clinicIdForQueries] })
+                queryClient.invalidateQueries({ queryKey: ['unified-contacts', clinicIdForQueries] })
+                queryClient.invalidateQueries({ queryKey: ['patients-with-tutor', clinicIdForQueries] })
+            }
+
             // Sync with Google Calendar on cancel
             if (newStatus === 'cancelled' && appointment?.google_event_id) {
                 supabase.functions.invoke('delete-google-event', {
@@ -932,9 +940,11 @@ export default function Appointments() {
             setNewAppointment(INITIAL_FORM_STATE)
             setEditingId(null)
 
-            // Refresh list — solo la query de citas, no las 5 de antes (servicios,
-            // profesionales y tutores/pacientes casi nunca cambian al guardar una cita).
+            // Refresh: citas + listas de tutores/pacientes (una cita puede crear un tutor
+            // nuevo, y sin invalidar no aparecía en Tutores/Citas hasta 5 min después).
             queryClient.invalidateQueries({ queryKey: ['appointments', clinicIdForQueries] })
+            queryClient.invalidateQueries({ queryKey: ['appointments-tutors', clinicIdForQueries] })
+            queryClient.invalidateQueries({ queryKey: ['unified-contacts', clinicIdForQueries] })
 
         } catch (error: any) {
             console.error('Error creating appointment:', error)

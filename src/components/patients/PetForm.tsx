@@ -90,7 +90,8 @@ export function PetForm({ tutorId, clinicId, pet, onClose, onSave }: PetFormProp
                 is_sterilized: formData.is_sterilized,
                 microchip_id: formData.microchip_id || null,
                 notes: formData.notes || null,
-                status: 'alive'
+                // Al editar se conserva el estado (no revivir a un paciente difunto).
+                status: (pet as any)?.status || 'alive'
             }
 
             let savedPet: Patient | null = null

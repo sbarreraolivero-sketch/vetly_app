@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Scissors, Plus, Loader2, ClipboardCheck, CheckCircle2, Clock, Calendar, X, ShieldAlert, CalendarDays, LayoutList } from 'lucide-react'
-import { supabase } from '@/lib/supabase'
+import { supabase, fetchAllRows } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { useClinicTimezone } from '@/hooks/useClinicTimezone'
 import { toast } from 'react-hot-toast'
@@ -483,7 +483,7 @@ function NewGroomingAppointment({ clinicId, groomers, defaultDate, defaultTime, 
     const { data: tutors = [] } = useQuery<any[]>({
         queryKey: ['grooming-tutors', clinicId],
         queryFn: async () => {
-            const { data } = await (supabase as any).rpc('get_unified_contacts', { p_clinic_id: clinicId })
+            const data = await fetchAllRows<any>(() => (supabase as any).rpc('get_unified_contacts', { p_clinic_id: clinicId }))
             return ((data as any[]) || []).filter(c => c.type === 'tutor')
         },
     })

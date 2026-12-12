@@ -2936,6 +2936,26 @@ Deno.serve(async (req) => {
           const tomorrowDay = tomorrow.toLocaleDateString("es-CL", { timeZone: clinicTz, weekday: "long" });
           const dayAfterDay = dayAfter.toLocaleDateString("es-CL", { timeZone: clinicTz, weekday: "long" });
 
+          // Calendario de los próximos 14 días con día de la semana y si se atiende.
+          // El modelo (sobre todo mini) se equivocaba calculando a qué día de la semana
+          // cae una fecha ("el martes 15 de diciembre no es día hábil" siendo martes).
+          const calLc = (clinic.logistics_config || {}) as any;
+          const calOpen: string[] = Array.isArray(calLc.extra_open_dates) ? calLc.extra_open_dates : [];
+          const calClosed: string[] = Array.isArray(calLc.extra_closed_dates) ? calLc.extra_closed_dates : [];
+          const calendarLines: string[] = [];
+          for (let i = 0; i < 14; i++) {
+            const d = new Date(now.getTime() + i * 86400000);
+            const iso = d.toLocaleDateString("en-CA", { timeZone: clinicTz });
+            const dayEs = d.toLocaleDateString("es-CL", { timeZone: clinicTz, weekday: "long", day: "numeric", month: "long" });
+            const keyEn = d.toLocaleDateString("en-US", { timeZone: clinicTz, weekday: "long" }).toLowerCase();
+            const h = (clinic.working_hours || {})[keyEn];
+            let closed = !h || h.closed === true || h.enabled === false;
+            if (calOpen.includes(iso)) closed = false;
+            if (calClosed.includes(iso)) closed = true;
+            calendarLines.push(`- ${dayEs} (${iso})${i === 0 ? " [HOY]" : i === 1 ? " [MAÑANA]" : ""}: ${closed ? "CERRADO" : "se atiende"}`);
+          }
+          const calendarBlock = calendarLines.join("\n");
+
           // Knowledge and services
           // ORDER BY id: garantiza el mismo orden de filas entre llamadas — necesario
           // para que el prompt caching de OpenAI funcione (ver ycloud-whatsapp-webhook).
@@ -3150,6 +3170,10 @@ CONTEXTO DE FECHAS:
 - MAÑANA: ${tomorrowDay}, ${tomorrowISO}
 - PASADO MAÑANA: ${dayAfterDay}, ${dayAfterISO}
 - HORA ACTUAL: ${localTime}
+
+CALENDARIO DE LOS PRÓXIMOS 14 DÍAS (fuente de verdad del día de la semana y de si se atiende):
+${calendarBlock}
+REGLA: nunca calcules tú el día de la semana de una fecha ni digas que un día "no es hábil" sin verificarlo en esta lista. Si el tutor menciona una fecha que no está aquí, no afirmes nada sobre su día de la semana.
 ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCIÓN NEGATIVA ⚠️\nEste cliente acaba de calificar su última atención con ${pendingFeedbackSurvey.rating} estrella/s. Escucha activamente, muestra empatía, NO intentes vender nada.\n` : ""}`;
 
           const finalSysPrompt = staticSysPrompt + dynamicSysPrompt +

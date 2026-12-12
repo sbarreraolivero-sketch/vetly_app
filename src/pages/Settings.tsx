@@ -1904,9 +1904,10 @@ export default function Settings() {
 
                             {/* Add/Edit Service Modal */}
                             {showServiceModal && (
-                                <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 animate-fade-in">
-                                    <div className="bg-white rounded-soft p-6 w-full max-w-md shadow-xl">
-                                        <div className="flex items-center justify-between mb-6">
+                                <div className="fixed inset-0 bg-black/50 flex items-end sm:items-center justify-center z-50 animate-fade-in sm:p-4">
+                                    {/* Móvil: el cuerpo scrollea y los botones quedan siempre visibles abajo. */}
+                                    <div className="bg-white rounded-t-soft sm:rounded-soft p-5 sm:p-6 w-full max-w-md shadow-xl flex flex-col max-h-[92dvh] sm:max-h-[90vh]">
+                                        <div className="flex items-center justify-between mb-4 sm:mb-6 shrink-0">
                                             <h3 className="text-lg font-semibold text-charcoal">{editingServiceId ? 'Editar Servicio' : 'Nuevo Servicio'}</h3>
                                             <button
                                                 onClick={() => {
@@ -1920,6 +1921,7 @@ export default function Settings() {
                                             </button>
                                         </div>
 
+                                        <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain -mx-5 px-5 sm:-mx-6 sm:px-6 pb-2">
                                         <div className="space-y-4">
                                             <div>
                                                 <label className="block text-sm font-medium text-charcoal mb-2">Nombre del Servicio</label>
@@ -2151,7 +2153,9 @@ export default function Settings() {
                                             </div>
                                         )}
 
-                                        <div className="flex gap-3 mt-6">
+                                        </div>
+
+                                        <div className="flex gap-3 pt-4 mt-2 border-t border-silk-beige shrink-0 pb-[env(safe-area-inset-bottom)]">
                                             <button
                                                 onClick={() => {
                                                     setShowServiceModal(false);
