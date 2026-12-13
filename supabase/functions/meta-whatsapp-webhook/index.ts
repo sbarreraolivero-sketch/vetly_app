@@ -2894,7 +2894,7 @@ Deno.serve(async (req) => {
 
           // History fetch
           const { data: rawHistory } = await sb.from("messages")
-            .select("content, direction, created_at, ai_generated, payload, message_type")
+            .select("id, content, direction, created_at, ai_generated, payload, message_type")
             .eq("clinic_id", clinic.id).or(`phone_number.eq.${from},phone_number.eq.+${from.replace(/^\+/, "")}`)
             // Solo conversaciones recientes: con el historial de meses atrás la IA
             // repetía sus propias cotizaciones viejas (y erróneas) en vez de aplicar
@@ -2904,14 +2904,26 @@ Deno.serve(async (req) => {
           const history = (rawHistory || []).reverse();
 
           // Google Maps link detection
+          // Antes solo se miraba el ÚLTIMO mensaje: si el tutor mandaba el link y
+          // enseguida otro texto ("1. Perro 2. 25 kg"), el link nunca se leía
+          // (Linares, 2026-12-13). Ahora se busca en los últimos inbound sin GPS.
           const lastUserMsg = [...history].reverse().find(m => m.direction === "inbound" && !m.ai_generated);
-          if (lastUserMsg && GOOGLE_MAPS_API_KEY && (lastUserMsg.content?.includes("maps.app.goo.gl") || lastUserMsg.content?.includes("google.com/maps"))) {
-            const urlMatch = lastUserMsg.content.match(/https?:\/\/(?:maps\.app\.goo\.gl|www\.google\.com\/maps)[^\s]+/);
+          const mapsLinkRe = /https?:\/\/(?:maps\.app\.goo\.gl|goo\.gl\/maps|(?:www\.)?google\.[a-z.]+\/maps)[^\s]+/;
+          const linkMsg = !globalGPS
+            ? [...history].reverse().filter(m => m.direction === "inbound" && !m.ai_generated).slice(0, 6)
+                .find(m => mapsLinkRe.test(m.content || ""))
+            : null;
+          if (linkMsg && GOOGLE_MAPS_API_KEY) {
+            const urlMatch = (linkMsg.content || "").match(mapsLinkRe);
             if (urlMatch) {
               const resolvedCoords = await resolveGoogleMapsUrl(urlMatch[0]);
               if (resolvedCoords) {
                 globalGPS = resolvedCoords;
                 globalLocContext = `[SISTEMA: GPS RECIBIDO VIA LINK - COORDENADAS: ${globalGPS.lat}, ${globalGPS.lng}]`;
+              } else {
+                // Los links de "ubicación en tiempo real" no traen coordenadas
+                // (abren una sesión de Google que requiere cuenta).
+                globalLocContext = `[SISTEMA: El tutor envió un link de Google Maps que NO se puede leer (probablemente "ubicación en tiempo real"). NO tienes su ubicación ni el tiempo de traslado. Explícale con amabilidad que ese tipo de link no lo puedes abrir y pídele que comparta su UBICACIÓN ACTUAL desde WhatsApp (clip 📎 → Ubicación → "Enviar mi ubicación actual"). Si no puede, sigue tu regla de "sin pin" sin inventar el traslado.]`;
               }
             }
           }

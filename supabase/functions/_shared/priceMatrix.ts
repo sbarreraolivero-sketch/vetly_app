@@ -146,7 +146,17 @@ export async function lookupMatrixPrice(
     }
 
     if (missing.length > 0) {
-        return { success: false, missing_fields: missing, message: `Faltan datos para calcular el precio: ${missing.join(", ")}. Pídeselos al tutor antes de reintentar.` };
+        // Cada dato faltante con la pregunta EXACTA que hay que hacer. Un mensaje
+        // genérico ("Faltan datos: travel_minutes") hizo que la IA preguntara 4
+        // veces seguidas si la perrita era hembra (Linares, 2026-12-13), cuando
+        // lo que faltaba era la ubicación.
+        const ask: Record<string, string> = {
+            species: "pregunta si es perro o gato",
+            weight_kg: "pregunta el peso aproximado",
+            travel_minutes: "NO es un dato que el tutor sepa: sale del bloque [LOGÍSTICA: Pabellón más cercano ... a N min] de tu contexto, y ese bloque NO existe todavía porque no tienes su ubicación. Pídele que comparta su UBICACIÓN ACTUAL desde WhatsApp (clip 📎 → Ubicación → \"Enviar mi ubicación actual\", NO \"ubicación en tiempo real\") (una dirección escrita no sirve para este cálculo; si no puede enviarla, sigue tu regla de \"sin pin\" sin inventar el traslado). No vuelvas a preguntar sexo, especie ni procedimiento: esos datos ya están bien",
+        };
+        const detail = missing.map((f) => `${f}: ${ask[f] || "pídeselo al tutor"}`).join(" | ");
+        return { success: false, missing_fields: missing, message: `No se puede calcular todavía. Falta: ${detail}. No digas que "hubo un error": solo pide lo que falta.` };
     }
 
     // Cada dimensión matchea su valor exacto O una celda "comodín" (NULL en
