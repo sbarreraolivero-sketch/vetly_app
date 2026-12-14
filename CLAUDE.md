@@ -8477,3 +8477,30 @@ Reporte con 3 capturas: 2 antirrábicas en $15.000 (Talca), corte de uñas con s
 ### Reglas permanentes
 - **Toda lista que pueda pasar de 1.000 filas se trae con `fetchAllRows`** y orden determinístico; PostgREST trunca en silencio.
 - **No calcular días de la semana en el modelo**: darle la lista ya resuelta.
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 126, 2026-12-12/13) — commits `894a155`, `d09e0a4`, `70aa464`
+
+### Citas enlazadas al tutor registrado (`894a155`, `d09e0a4`)
+- **Agenda (`Appointments.tsx`)**: cada cita se cruza con los tutores por teléfono (solo dígitos) y con su mascota (nombre normalizado, o la única mascota del tutor). Si hay coincidencia, el nombre del tutor y el de la mascota son enlaces a sus fichas, con la etiqueta "Cliente registrado". Al guardar una cita nueva o editada, se graban `tutor_id` y `pet_id`/`patient_id`.
+- **IA (`meta-whatsapp-webhook`, `createAppt`)**: busca el tutor por teléfono (prioriza nombre real, luego más mascotas, luego el más antiguo), enlaza la mascota por nombre y graba `tutor_id`, `pet_id` y `patient_id`.
+- Las citas anteriores no se enlazaron retroactivamente. Se intentó un trigger de DB, pero el permiso fue rechazado y se resolvió en código.
+
+### Cotización de cirugía: "¿es para una hembra?" repetido 4 veces (Linares, +56995557728, `70aa464`)
+- **Causa:** la clienta envió un link de Google Maps de **"ubicación en tiempo real"** y luego un texto.
+  - El link solo se leía si era el último mensaje.
+  - Ese tipo de link no trae coordenadas (abre una página de Google que pide iniciar sesión).
+  - Sin GPS no hay bloque `[LOGÍSTICA: Pabellón...]` ni `travel_minutes`. `calculate_matrix_price` respondía un genérico "Faltan datos: travel_minutes" y la IA, sin entenderlo, preguntaba el sexo.
+  - Al enviar la ubicación actual, cotizó bien ($125.000).
+- **Fix:**
+  - El link de Maps se busca en los últimos 6 mensajes entrantes.
+  - Si no se puede resolver, se inyecta un aviso para que la IA pida la "ubicación actual" (📎 → Ubicación).
+  - `priceMatrix.ts` dice qué preguntar por cada dato faltante: `travel_minutes` = pedir el pin, sin volver a preguntar sexo/especie y sin decir "hubo un error".
+  - El historial ahora trae `id`, así el GPS de un link se guarda en el payload para los turnos siguientes (antes el update apuntaba a `id` undefined).
+
+### Reglas permanentes
+- **Un link de "ubicación en tiempo real" de WhatsApp/Maps no tiene coordenadas.** Solo sirve el pin de "ubicación actual" o un link con `@lat,lng` / `?q=lat,lng`.
+- **Una dirección escrita no genera `travel_minutes`**: el bloque de logística solo se arma con GPS.
+- **El mensaje de error de un tool debe decir qué preguntarle al cliente**, no el nombre técnico del campo: el modelo rellena el hueco con la pregunta equivocada.
+- **Todo `select` de historial cuyas filas se actualicen después debe incluir `id`.**
