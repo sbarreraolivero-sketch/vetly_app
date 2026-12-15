@@ -209,10 +209,12 @@ serve(async (req: Request) => {
         const variableMatches = body_text.match(/\{\{\d+\}\}/g)
         if (variableMatches?.length > 0) {
             const genericExamples = ["Paciente", "Especialista", "Fecha/Hora", "Vacunación", "Clínica", "Link"]
-            const exampleData = variableMatches.map((m: string) => {
-                const num = parseInt(m.replace(/[{}]/g, ''))
-                return examples[num - 1] || genericExamples[(num - 1) % genericExamples.length]
-            })
+            // Meta exige un ejemplo por variable DISTINTA, ordenados por número
+            // ({{1}}, {{2}}, …), no por orden de aparición ni repetidos.
+            const nums = [...new Set(variableMatches.map((m: string) => parseInt(m.replace(/[{}]/g, ''))))].sort((a, b) => a - b)
+            const exampleData = nums.map((num: number) =>
+                examples[num - 1] || genericExamples[(num - 1) % genericExamples.length]
+            )
             components[0].example = { body_text: [exampleData] }
         }
 

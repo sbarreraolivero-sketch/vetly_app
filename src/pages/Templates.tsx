@@ -6,6 +6,127 @@ import { supabase } from '@/lib/supabase'
 import toast from 'react-hot-toast'
 import { GuideBox } from '@/components/ui/GuideBox'
 
+// Plantillas recomendadas: el mismo texto que usa AnimalGrace en producción
+// (aprobado por Meta). Los nombres coinciden con los que esperan los envíos
+// automáticos (reminder_settings / clinic_settings), así que crearlas desde aquí
+// deja la clínica lista sin configurar nada más.
+//
+// Parámetros: numerados 1..n sin huecos y en orden de aparición. Quién los rellena:
+//  - Recordatorios (cron-process-reminders): asigna cada {{n}} por el texto que lo
+//    precede ("a las" → hora, "para" → servicio, "de" → mascota, "escribimos de" → clínica…).
+//    No cambies esas palabras sin revisar inferRoles.
+//  - Encuesta: {{1}} = nombre de la mascota.
+//  - Aviso a coordinadora: tutor, mascota, servicio, dirección, disponibilidad (en ese orden).
+//  - Opciones de agenda: tutor, horarios autorizados (en ese orden).
+//  - Campañas: solo {{1}} = nombre del tutor; por eso Reactivación y Oferta usan una variable.
+type QuickTemplate = {
+    label: string
+    name: string
+    category: 'MARKETING' | 'UTILITY'
+    body: string
+    buttons: string[]
+    examples: Record<number, string>
+}
+
+const QUICK_TEMPLATES: QuickTemplate[] = [
+    {
+        label: 'Recordatorio 24 h',
+        name: '24hrs_recordatorio_cita',
+        category: 'UTILITY',
+        body: 'Hola! Esperamos que te encuentres bien 😀\nTe enviamos este mensaje para recordarle la visita veterinaria de mañana en su domicilio a las {{1}} para {{2}}.\n\nAnte cualquier duda o pregunta, estaremos atentos 😉\nSaludos!',
+        buttons: [],
+        examples: { 1: '10:30', 2: 'Consulta médica' },
+    },
+    {
+        label: 'Recordatorio 2 h',
+        name: '2hrs_recordatorio_cita',
+        category: 'UTILITY',
+        body: 'Hola que tal? 😀\nTe enviamos este mensaje para recordarle la visita veterinaria que tendremos en su domicilio a las {{1}} aproximadamente para {{2}}.\n\nRecuerde que puede haber una variación en la hora de llegada por la naturaleza del rubro (tráfico vehicular, pacientes anteriores que requieren más tiempo de atención, etc.).\n\nAnte cualquier duda o pregunta, estaremos atentos 😉\nSaludos!',
+        buttons: [],
+        examples: { 1: '10:30', 2: 'Consulta médica' },
+    },
+    {
+        label: 'Confirmación de Visita',
+        name: 'confirmacion_visita',
+        category: 'UTILITY',
+        body: 'Hola, esperamos que te encuentres muy bien!\nTe enviamos este mensaje para recordar la visita a domicilio de {{1}} para {{2}} el día {{3}} en {{4}}. Por favor confirma la visita respondiendo "Si, confirmo" o "No podré asistir".\n\nEsperamos su respuesta para contemplarla dentro de nuestra ruta. Saludos!',
+        buttons: ['Si, Confirmo', 'Cancelar Cita', 'Quiero Reagendar'],
+        examples: { 1: 'Roco', 2: 'Consulta médica', 3: 'lunes 15 de mayo', 4: '10:30' },
+    },
+    {
+        label: 'Recordatorio de Vacuna',
+        name: 'recordatorio_vacunas',
+        category: 'UTILITY',
+        body: 'Hola esperamos que te encuentres muy bien! 😀\n\nTe enviamos este mensaje para recordarte que a {{1}} le toca mañana {{2}} su refuerzo de {{3}}. Es super importante no pasarse de la fecha para que su mascota no pierda inmunidad y pueda salir a pasear con tranquilidad 🤗\n\nAnte cualquier duda o requerimiento nos comenta para contemplarla dentro de nuestra ruta. Saludos!',
+        buttons: [],
+        examples: { 1: 'Roco', 2: 'lunes 15 de mayo', 3: 'Vacuna Séxtuple' },
+    },
+    {
+        label: 'Recordatorio de Desparasitación',
+        name: 'recordatorio_desparasitacion',
+        category: 'UTILITY',
+        body: 'Hola esperamos que te encuentres muy bien!\nTe enviamos este mensaje para recordarte que a {{1}} le toca mañana su refuerzo de {{2}}.\n\nAnte cualquier duda o requerimiento nos comenta para así poder contemplarla dentro de nuestra ruta. Saludos!',
+        buttons: [],
+        examples: { 1: 'Roco', 2: 'desparasitación interna' },
+    },
+    {
+        label: 'Seguimiento Médico',
+        name: 'seguimiento_medico',
+        category: 'UTILITY',
+        body: '¡Hola! 👋 Te escribimos de {{1}} para recordarte que es momento del {{2}} de {{3}}.\n\nSegún lo conversado en la última visita, la fecha sugerida es el {{4}} ({{5}}).\n\n¿Cómo ha seguido su evolución? ¿Te gustaría que coordinemos la visita a domicilio? 🐾',
+        buttons: ['Agendar Control Médico'],
+        examples: { 1: 'Clínica Veterinaria', 2: 'control médico', 3: 'Luna', 4: 'lunes 20 de mayo', 5: 'durante el día' },
+    },
+    {
+        label: 'Recordatorio de Baño',
+        name: 'recordatorio_bano',
+        category: 'UTILITY',
+        body: '¡Hola! 👋 Te escribimos de {{1}} para recordarte que se acerca la fecha del próximo {{2}} de {{3}} 🛁.\n\nLa fecha sugerida es el {{4}} ({{5}}).\n\n¿Te gustaría que coordinemos la hora? 🐾',
+        buttons: ['Agendar ahora'],
+        examples: { 1: 'Clínica Veterinaria', 2: 'baño', 3: 'Fito', 4: 'viernes 12 de septiembre', 5: 'durante el día' },
+    },
+    {
+        label: 'Encuesta de Satisfacción',
+        name: 'satisfaction_survey',
+        category: 'MARKETING',
+        body: '¡Hola! 👋 En la clínica nos importa mucho la salud de {{1}}. ¿Cómo calificarías tu experiencia en la atención de ayer? Tu opinión nos ayuda a mejorar. 🐾',
+        buttons: ['Excelente', 'Bueno', 'Regular / Mal'],
+        examples: { 1: 'Roco' },
+    },
+    {
+        label: 'Aviso a Coordinadora',
+        name: 'nueva_solicitud_agenda',
+        category: 'UTILITY',
+        body: 'Nueva solicitud de agenda para revisar la ruta.\n\nTutor: {{1}}\nMascota: {{2}}\nServicio: {{3}}\nDirección: {{4}}\nDisponibilidad: {{5}}\n\nRevisa y autoriza los horarios en Citas Médicas.',
+        buttons: [],
+        examples: { 1: 'María Rodríguez', 2: 'Mila', 3: 'Consulta médica', 4: 'Pirque', 5: 'Jueves 10 a 12' },
+    },
+    {
+        label: 'Opciones de Agenda',
+        name: 'opciones_agenda_disponibles',
+        category: 'UTILITY',
+        body: 'Hola {{1}}, ya coordinamos la ruta para tu visita veterinaria. El horario disponible es: {{2}}. Por favor respondenos para confirmarlo.',
+        buttons: [],
+        examples: { 1: 'María', 2: 'jueves 3 de septiembre a las 10:30' },
+    },
+    {
+        label: 'Reactivación',
+        name: 'reactivacion_cliente',
+        category: 'MARKETING',
+        body: 'Hola {{1}}, en la clínica te extrañamos 🐾 Ya es momento del próximo control de tu mascota. Responde este mensaje para agendar tu cupo.',
+        buttons: ['Agendar Cita'],
+        examples: { 1: 'María' },
+    },
+    {
+        label: 'Oferta Especial',
+        name: 'oferta_especial',
+        category: 'MARKETING',
+        body: '¡Hola {{1}}! Tenemos una promoción especial para tu mascota este mes 🐾 Responde este mensaje para conocerla y reservar tu cupo.',
+        buttons: ['Quiero reservar'],
+        examples: { 1: 'María' },
+    },
+]
+
 export default function Templates() {
     const { profile } = useAuth()
     const clinicId = profile?.clinic_id
@@ -118,7 +239,7 @@ export default function Templates() {
             // Prepare examples array for Meta
             const examples = genericExamples.map((gen, i) => variableExamples[i + 1] || gen)
 
-            const result = await retentionService.createRemoteTemplate(clinicId, newTemplate.name, newTemplate.body, newTemplate.buttons, examples)
+            const result = await retentionService.createRemoteTemplate(clinicId, newTemplate.name, newTemplate.body, newTemplate.buttons, examples, newTemplate.category)
             toast.success('Plantilla enviada a WhatsApp para revisión')
 
             // Add to list optimistically
@@ -247,144 +368,19 @@ export default function Templates() {
                             Plantillas Recomendadas (Rápidas)
                         </h3>
                         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'reactivacion_mascota',
-                                        category: 'MARKETING',
-                                        body: 'Hola {{1}}, en {{5}} te extrañamos. Ya te toca tu próximo control de {{2}}. Responde este mensaje para agendar tu cupo.',
-                                        buttons: ['Agendar Cita']
-                                    })
-                                    setVariableExamples({
-                                        1: 'Roco',
-                                        2: 'Vacunación',
-                                        5: 'AnimalGrace'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Reactivación</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">Hola {'{{1}}'}, en {'{{5}}'} te extrañamos...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'recordatorio_cita',
-                                        category: 'UTILITY',
-                                        body: 'Hola esperamos que te encuentres muy bien! \nTe enviamos este mensaje para recordarte que a {{1}} le toca mañana su refuerzo de {{2}}. Es super importante no pasarse de la fecha para que su mascota no pierda inmunidad y pueda salir a pasear con tranquilidad 🤗 \n\nAntes cualquier duda o requerimiento nos comenta para contemplarla dentro de nuestra ruta. Saludos!',
-                                        buttons: []
-                                    })
-                                    setVariableExamples({
-                                        1: 'Roco',
-                                        2: 'Vacunación',
-                                        3: 'Lunes 15 de Mayo',
-                                        5: 'AnimalGrace'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Recordatorio Profesional</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">Hola esperamos que te encuentres muy bien! Te enviamos este mensaje...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'oferta_vacunacion',
-                                        category: 'MARKETING',
-                                        body: '¡Hola {{1}}! En {{5}} tenemos una promoción especial en {{2}} para ti. Responde este mensaje para reservar tu cupo.',
-                                        buttons: ['Quiero reservar', 'Ver promoción']
-                                    })
-                                    setVariableExamples({
-                                        1: 'Roco',
-                                        2: 'Vacunación Anual',
-                                        5: 'AnimalGrace'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Oferta Especial</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">¡Hola {'{{1}}'}! Promoción en {'{{2}}'}...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'seguimiento_medico',
-                                        category: 'UTILITY',
-                                        body: '¡Hola! 👋 Te escribimos de {{5}} para recordarte que es momento del {{2}} de {{1}}. \n\nSegún lo conversado en la última visita, la fecha sugerida es el {{3}} ({{4}}). \n\n¿Cómo ha seguido su evolución? ¿Te gustaría que coordinemos la visita a domicilio? 🐾',
-                                        buttons: ['Agendar ahora']
-                                    })
-                                    setVariableExamples({
-                                        1: 'Luna',
-                                        2: 'Control Médico — 15 días',
-                                        3: 'lunes, 20 de mayo',
-                                        4: 'Durante el día',
-                                        5: 'AnimalGrace'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Seguimiento Médico</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">¡Hola! 👋 Te escribimos de {'{{5}}'} para recordarte...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'recordatorio_bano',
-                                        category: 'UTILITY',
-                                        body: '¡Hola! 👋 Te escribimos de {{5}} para recordarte que ya se acerca la fecha del próximo {{2}} de {{1}} 🛁.\n\nLa fecha sugerida es el {{3}} ({{4}}).\n\n¿Te gustaría que coordinemos la hora? 🐾',
-                                        buttons: ['Agendar ahora']
-                                    })
-                                    setVariableExamples({
-                                        1: 'Fito',
-                                        2: 'baño',
-                                        3: 'viernes, 12 de septiembre',
-                                        4: 'durante el día',
-                                        5: 'AnimalGrace'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Recordatorio de Baño</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">¡Hola! 👋 Te escribimos de {'{{5}}'} para recordarte que ya se acerca la fecha del próximo baño de {'{{1}}'}...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'aviso_coordinadora_agenda',
-                                        category: 'UTILITY',
-                                        body: '🐾 Nueva solicitud de agenda — revisar ruta\n\nTutor: {{1}}\nMascota: {{2}}\nServicio: {{3}}\nDirección: {{4}}\nDisponibilidad: {{5}}\n\nAutoriza los horarios en Citas Médicas.',
-                                        buttons: []
-                                    })
-                                    setVariableExamples({
-                                        1: 'María Rodríguez',
-                                        2: 'Mila',
-                                        3: 'Consulta médica',
-                                        4: 'Pirque',
-                                        5: 'Jueves 10 a 12',
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Aviso a Coordinadora</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">🐾 Nueva solicitud de agenda — revisar ruta. Tutor: {'{{1}}'}...</div>
-                            </button>
-                            <button
-                                onClick={() => {
-                                    setNewTemplate({
-                                        name: 'satisfaction_survey',
-                                        category: 'UTILITY',
-                                        body: '¡Hola! 👋 En la clínica nos importa mucho la salud de {{1}}. ¿Cómo calificarías tu experiencia en la atención de ayer? Tu opinión nos ayuda a mejorar. 🐾',
-                                        buttons: ['Excelente', 'Bueno', 'Regular / Mal']
-                                    })
-                                    setVariableExamples({
-                                        1: 'Roco'
-                                    })
-                                }}
-                                className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
-                            >
-                                <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">Satisfacción</div>
-                                <div className="text-charcoal/60 text-xs line-clamp-2">¡Hola! 👋 En la clínica nos importa mucho la salud de {'{{1}}'}...</div>
-                            </button>
+                            {QUICK_TEMPLATES.map(t => (
+                                <button
+                                    key={t.name}
+                                    onClick={() => {
+                                        setNewTemplate({ name: t.name, category: t.category, body: t.body, buttons: [...t.buttons] })
+                                        setVariableExamples({ ...t.examples })
+                                    }}
+                                    className="text-left p-3 rounded-lg border border-silk-beige bg-white hover:border-sky-300 hover:shadow-soft-sm transition-all text-sm group"
+                                >
+                                    <div className="font-bold text-charcoal mb-1 group-hover:text-sky-600 transition-colors">{t.label}</div>
+                                    <div className="text-charcoal/60 text-xs line-clamp-2">{t.body}</div>
+                                </button>
+                            ))}
                         </div>
                     </div>
 
