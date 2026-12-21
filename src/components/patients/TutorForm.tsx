@@ -77,22 +77,38 @@ export function TutorForm({ tutor, onClose, onSave }: TutorFormProps) {
                 if (updateError) throw updateError
                 savedTutor = data
             } else {
-                const { data: existing } = await (supabase as any)
+                // El webhook de WhatsApp crea un tutor "Sin nombre" por cada contacto nuevo
+                // (atribución de anuncios). Está oculto en Tutores, así que si alguien carga
+                // a esa persona a mano chocaba con "ya existe" sin poder encontrarla.
+                // Si el que existe es ese registro vacío, se completa con estos datos.
+                const { data: existingRows } = await (supabase as any)
                     .from('tutors')
-                    .select('id')
+                    .select('id, name')
                     .eq('clinic_id', profile.clinic_id)
-                    .eq('phone_number', cleanPhone)
-                    .maybeSingle()
+                    .in('phone_number', [cleanPhone, `+${cleanPhone}`])
+                    .limit(5)
 
-                if (existing) {
-                    throw new Error('Ya existe un tutor con este número de teléfono')
+                const isPlaceholder = (n: string | null) => !n || !n.trim() || /^sin nombre$/i.test(n.trim())
+                const realTutor = (existingRows || []).find((t: any) => !isPlaceholder(t.name))
+                const placeholder = (existingRows || []).find((t: any) => isPlaceholder(t.name))
+
+                if (realTutor) {
+                    throw new Error(`Ya existe un tutor con este número de teléfono: ${realTutor.name}. Búscalo por su nombre o teléfono en Tutores.`)
                 }
 
-                const { data, error: createError } = await (supabase as any)
-                    .from('tutors')
-                    .insert([tutorData])
-                    .select()
-                    .single()
+                const { data, error: createError } = placeholder
+                    ? await (supabase as any)
+                        .from('tutors')
+                        .update({ ...tutorData, phone_number: cleanPhone })
+                        .eq('id', placeholder.id)
+                        .eq('clinic_id', profile.clinic_id)
+                        .select()
+                        .single()
+                    : await (supabase as any)
+                        .from('tutors')
+                        .insert([tutorData])
+                        .select()
+                        .single()
 
                 if (createError) throw createError
                 savedTutor = data

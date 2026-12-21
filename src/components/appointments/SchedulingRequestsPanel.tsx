@@ -17,6 +17,7 @@ import { useQueryClient } from '@tanstack/react-query'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/contexts/AuthContext'
 import { cn, formatPhoneNumber } from '@/lib/utils'
+import { findRedirectBranch, findWeekdayDateConflicts } from '@/lib/schedulingChecks'
 
 interface SchedulingRequest {
     id: string
@@ -52,6 +53,20 @@ export function SchedulingRequestsPanel({ clinicId }: SchedulingRequestsPanelPro
     const [error, setError] = useState<string | null>(null)
     // Descartadas en esta sesión: evita que un refetch en vuelo las vuelva a pintar.
     const dismissedRef = useRef<Set<string>>(new Set())
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const [logisticsConfig, setLogisticsConfig] = useState<any>(null)
+    const [clinicTz, setClinicTz] = useState('America/Santiago')
+
+    useEffect(() => {
+        if (!clinicId) return
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        ;(supabase as any).from('clinic_settings').select('logistics_config, timezone').eq('id', clinicId).maybeSingle()
+            // eslint-disable-next-line @typescript-eslint/no-explicit-any
+            .then(({ data }: any) => {
+                setLogisticsConfig(data?.logistics_config || null)
+                if (data?.timezone) setClinicTz(data.timezone)
+            })
+    }, [clinicId])
 
     const fetchRequests = useCallback(async () => {
         // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -109,6 +124,11 @@ export function SchedulingRequestsPanel({ clinicId }: SchedulingRequestsPanelPro
     const authorize = async (req: SchedulingRequest) => {
         const options = (drafts[req.id] ?? req.authorized_options ?? '').trim()
         if (!options) return
+
+        // "Lunes 23/12" cuando el 23/12 es miércoles: la IA agendaba la fecha y el
+        // tutor esperaba el lunes (caso real 2026-12-19).
+        const conflicts = findWeekdayDateConflicts(options, clinicTz)
+        if (conflicts.length > 0 && !confirm(`El día de la semana no coincide con la fecha:\n\n${conflicts.join('\n')}\n\nCorrige el texto antes de enviarlo. ¿Enviar igual?`)) return
 
         setSavingId(req.id)
         setError(null)
@@ -285,6 +305,15 @@ export function SchedulingRequestsPanel({ clinicId }: SchedulingRequestsPanelPro
                                                 {req.pet_name}{req.pet_details ? ` — ${req.pet_details}` : ''}
                                             </p>
                                         )}
+                                        {(() => {
+                                            const wrong = findRedirectBranch(logisticsConfig, req.comuna, req.address)
+                                            return wrong ? (
+                                                <p className="flex items-start gap-2 sm:col-span-2 bg-red-50 border border-red-200 text-red-700 rounded-lg px-3 py-2 font-semibold">
+                                                    <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0" />
+                                                    Este domicilio ({wrong.matched}) corresponde a {wrong.branch_name}. Derívalo a ese WhatsApp ({wrong.phone}) en vez de agendarlo aquí.
+                                                </p>
+                                            ) : null
+                                        })()}
                                         {(req.comuna || req.address) && (
                                             <p className="flex items-start gap-2 text-charcoal/80 sm:col-span-2">
                                                 <MapPin className="w-3.5 h-3.5 mt-0.5 shrink-0 text-charcoal/40" />

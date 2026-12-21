@@ -560,6 +560,63 @@ const isValidUUID = (uuid: string) =>
 const needsCoordinatorApproval = (clinic: any) =>
   clinic?.scheduling_mode === "coordinator_approval";
 
+const stripAccents = (s: string) => (s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+
+// ── Sucursal equivocada ──
+// logistics_config.redirect_rules = [{ branch_name, phone, communes: [...] }]
+// Caso real (2026-12-19): un cliente de Linares escribió al número de Santiago,
+// la IA de Santiago tomó la solicitud y la cita quedó en la agenda equivocada.
+// Se revisa la comuna; si no viene, la dirección.
+const findRedirectBranch = (
+  logisticsConfig: any,
+  comuna: string | null | undefined,
+  address: string | null | undefined,
+): { branch_name: string; phone: string; matched: string } | null => {
+  const rules = Array.isArray(logisticsConfig?.redirect_rules) ? logisticsConfig.redirect_rules : [];
+  if (rules.length === 0) return null;
+  const source = stripAccents((comuna || "").trim() || (address || ""));
+  if (!source) return null;
+  for (const rule of rules) {
+    for (const c of (rule?.communes || []) as string[]) {
+      const needle = stripAccents(c).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (needle && new RegExp(`(^|[^a-z])${needle}([^a-z]|$)`).test(source)) {
+        return { branch_name: rule.branch_name, phone: rule.phone, matched: c };
+      }
+    }
+  }
+  return null;
+};
+
+const redirectMessage = (r: { branch_name: string; phone: string; matched: string }) =>
+  `SUCURSAL_INCORRECTA: El domicilio del tutor (${r.matched}) corresponde a la sucursal ${r.branch_name}, no a esta. NO tomes la solicitud ni agendes. Explícale con amabilidad que esa zona la atiende ${r.branch_name} y que escriba directamente al WhatsApp ${r.phone} para coordinar su visita.`;
+
+// ── Día de la semana que no coincide con la fecha ──
+// Caso real (2026-12-19): la coordinadora autorizó "Lunes 23/12", pero el 23/12
+// era miércoles. La IA agendó el miércoles diciéndole al tutor "lunes 23".
+const WEEKDAYS_ES = ["domingo", "lunes", "martes", "miercoles", "jueves", "viernes", "sabado"];
+const MONTHS_ES: Record<string, number> = { enero: 1, febrero: 2, marzo: 3, abril: 4, mayo: 5, junio: 6, julio: 7, agosto: 8, septiembre: 9, setiembre: 9, octubre: 10, noviembre: 11, diciembre: 12 };
+const findWeekdayDateConflicts = (text: string, timezone = "America/Santiago"): string[] => {
+  const src = stripAccents(text || "");
+  const todayIso = new Date().toLocaleDateString("sv-SE", { timeZone: timezone });
+  const [ty, tm, td] = todayIso.split("-").map(Number);
+  const todayUtc = Date.UTC(ty, tm - 1, td);
+  const re = /\b(domingo|lunes|martes|miercoles|jueves|viernes|sabado)\s*,?\s*(\d{1,2})\s*(?:\/|-|\s+de\s+)(\d{1,2}|[a-z]+)(?:\s*(?:\/|-|\s+de\s+)(\d{2,4}))?/g;
+  const out: string[] = [];
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(src)) !== null) {
+    const day = Number(m[2]);
+    const month = /^\d+$/.test(m[3]) ? Number(m[3]) : MONTHS_ES[m[3]];
+    if (!month || month < 1 || month > 12 || day < 1 || day > 31) continue;
+    let year = m[4] ? Number(m[4].length === 2 ? `20${m[4]}` : m[4]) : ty;
+    if (!m[4] && Date.UTC(year, month - 1, day) < todayUtc - 60 * 86400000) year += 1;
+    const d = new Date(Date.UTC(year, month - 1, day));
+    if (d.getUTCMonth() !== month - 1) continue;
+    const real = WEEKDAYS_ES[d.getUTCDay()];
+    if (real !== m[1]) out.push(`"${m[0].trim()}" (el ${day}/${month} es ${real})`);
+  }
+  return out;
+};
+
 // Solicitud ya autorizada por la coordinadora para este tutor, si existe.
 // Falla ABIERTO por diseño: si la query falla no dejamos a la clínica sin agendar.
 const getAuthorizedRequest = async (
@@ -715,7 +772,11 @@ const saveMsg = async (
 const getServiceDetails = async (sb: any, clinicId: string, serviceName: string) => {
   if (!serviceName) return { name: "Consulta", duration: 60, price: 0, service_ids: [] };
 
-  const names = serviceName.split(/ y | \+ | y\/o |,/i).map((s: string) => s.trim()).filter((s: string) => s.length > 2);
+  // Si el texto completo ya es el nombre de un servicio (ej. "Control post quirúrgico y
+  // extracción de ptos"), no se parte por " y ": se duplicaba el servicio y su duración.
+  const { data: allServicesPre } = await sb.from("clinic_services").select("name").eq("clinic_id", clinicId);
+  const fullMatch = (allServicesPre || []).some((s: any) => s.name.trim().toLowerCase() === serviceName.trim().toLowerCase());
+  const names = fullMatch ? [serviceName.trim()] : serviceName.split(/ y | \+ | y\/o |,/i).map((s: string) => s.trim()).filter((s: string) => s.length > 2);
   let totalDuration = 0, totalPrice = 0;
   const matchedNames: string[] = [], serviceIds: string[] = [];
 
@@ -732,6 +793,7 @@ const getServiceDetails = async (sb: any, clinicId: string, serviceName: string)
         if (found) break;
       }
     }
+    if (found && serviceIds.includes(found.id)) continue;
     if (found) {
       totalDuration += found.duration || 30;
       totalPrice += found.price || 0;
@@ -1205,7 +1267,15 @@ const createAppt = async (
       return { success: false, message: "COORDINACION_REQUERIDA: No puedes agendar directamente para este tutor. Reúne sus datos y su disponibilidad amplia (varios días y rangos horarios) y usa request_scheduling_coordination. La coordinadora autorizará los horarios antes de que puedas agendar." };
     }
     authorizedRequestId = authorized.id;
+    const conflicts = findWeekdayDateConflicts(authorized.authorized_options || "", timezone);
+    if (conflicts.length > 0) {
+      await debugLog(sb, "[SCHEDULING] Opción autorizada con día/fecha contradictorios", { clinicId, phone: normalizedPhone, conflicts });
+      return { success: false, message: `FECHA_AMBIGUA: La opción que autorizó la coordinadora tiene el día de la semana y la fecha contradictorios: ${conflicts.join("; ")}. NO agendes ni le digas al tutor un día o fecha. Dile que la coordinadora le confirmará el día exacto en un momento y usa escalate_to_human indicando la contradicción.` };
+    }
   }
+
+  const wrongBranch = findRedirectBranch(logisticsConfig, args.comuna, args.address);
+  if (wrongBranch) return { success: false, message: redirectMessage(wrongBranch) };
 
   // Guard against placeholder names
   if (isPlaceholderValue(args.tutor_name)) {
@@ -1794,6 +1864,12 @@ const requestSchedulingCoordination = async (
   // el dato real. Sin esto, la coordinadora recibe solicitudes inservibles
   // (verificado en producción: 4 de 6 solicitudes reales llegaron sin dirección
   // utilizable). No escribe nada en scheduling_requests hasta tener datos reales.
+  const wrongBranch = findRedirectBranch(clinic?.logistics_config, args.comuna, address);
+  if (wrongBranch) {
+    await debugLog(sb, "[SCHEDULING] Solicitud de otra sucursal bloqueada", { clinicId, phone: normalizedPhone, comuna: args.comuna, address, branch: wrongBranch.branch_name });
+    return { success: false, message: redirectMessage(wrongBranch) };
+  }
+
   if (!availability) {
     return { success: false, message: "FALTAN_DATOS: Necesitas la disponibilidad amplia del tutor (varios días y rangos horarios) antes de enviar la solicitud a la coordinadora." };
   }
@@ -2150,6 +2226,10 @@ const rescheduleAppt = async (sb: ReturnType<typeof createClient>, clinicId: str
       return { success: false, message: "COORDINACION_REQUERIDA: No puedes reagendar directamente. Pregúntale al tutor su nueva disponibilidad amplia (varios días y rangos horarios) y usa request_scheduling_coordination. La coordinadora autorizará el nuevo horario." };
     }
     authorizedRequestId = authorized.id;
+    const conflicts = findWeekdayDateConflicts(authorized.authorized_options || "", timezone);
+    if (conflicts.length > 0) {
+      return { success: false, message: `FECHA_AMBIGUA: La opción que autorizó la coordinadora tiene el día de la semana y la fecha contradictorios: ${conflicts.join("; ")}. NO reagendes ni le digas al tutor un día o fecha. Dile que la coordinadora le confirmará el día exacto y usa escalate_to_human indicando la contradicción.` };
+    }
   }
 
   const { data: appt } = await sb.from("appointments").select("*")
@@ -2703,6 +2783,10 @@ Deno.serve(async (req) => {
             schedulingContext = `\n\n### SOLICITUD DE AGENDA EN REVISIÓN ###\nEste tutor ya entregó sus datos y su disponibilidad ("${req.availability_text}") para "${req.service_requested}". La coordinadora está revisando la ruta.\nINSTRUCCIÓN: NO ofrezcas horarios ni uses check_availability, create_appointment o reschedule_appointment. Si pregunta por el estado, dile con calidez que la coordinadora le escribirá por este mismo medio muy pronto. Si quiere corregir o ampliar su disponibilidad, vuelve a usar request_scheduling_coordination con los datos actualizados.\n`;
           } else if (req?.status === "authorized") {
             schedulingContext = `\n\n### OPCIONES AUTORIZADAS POR LA COORDINADORA ###\nSOLO puedes ofrecerle a este tutor estas alternativas:\n"${req.authorized_options}"\nINSTRUCCIÓN CRÍTICA: en tu SIGUIENTE respuesta a este tutor, comunícale estas opciones de inmediato, sin esperar que te lo pregunte — incluso si su mensaje trata de otro tema. Preséntaselas con calidez (puedes adaptar el tono, nunca el contenido).\nSi elige una (o si su mensaje ya confirma/acepta una de estas opciones, aunque sea con un simple "sí" o "me acomoda" — interprétalo como la aceptación de la opción que le acabas de ofrecer), llama DIRECTAMENTE a create_appointment o reschedule_appointment con esa fecha y hora exactas. NO llames a check_availability antes: la coordinadora YA verificó que ese horario es viable considerando la ruta, y check_availability puede devolver una respuesta distinta (calculada para el flujo automático) que contradiría lo que ella decidió — eso ya causó respuestas reales incorrectas, está PROHIBIDO.\nSi el tutor dice explícitamente que NINGUNA opción le sirve, pregúntale qué otros días y rangos horarios le acomodan y usa request_scheduling_coordination con esa disponibilidad nueva. Mientras estas opciones sigan vigentes, TERMINANTEMENTE PROHIBIDO volver a llamar request_scheduling_coordination solo porque el tutor respondió algo ambiguo o breve — en ese caso, confirma tú primero a cuál opción se refiere en vez de reiniciar la coordinación.\nNUNCA ofrezcas un horario que no esté en esta lista.\n`;
+            const dateConflicts = findWeekdayDateConflicts(req.authorized_options || "", clinic.timezone || "America/Santiago");
+            if (dateConflicts.length > 0) {
+              schedulingContext += `\n⚠️ ATENCIÓN: en estas opciones el día de la semana NO coincide con la fecha: ${dateConflicts.join("; ")}. NO le confirmes ningún día ni fecha al tutor y NO llames a create_appointment. Dile que la coordinadora le confirmará el día exacto en un momento y usa escalate_to_human indicando la contradicción.\n`;
+            }
           }
         } catch (e) { console.error("[Meta] schedulingContext lookup failed:", e); }
       }
@@ -3113,6 +3197,12 @@ ${earnPct > 0 ? `* **CIERRE DE AGENDAMIENTO:** Justo después del aviso de rango
 ${refBonus > 0 ? `* **RECOMENDAR A UN AMIGO:** Quien comparte su código gana ${refBonusLabel} en ${unitName} cuando su recomendado se atiende por primera vez, y ese nuevo cliente recibe ${welcomeLabel}. El código aparece en el bloque [FIDELIZACIÓN]; entrégalo solo si lo piden. El premio se paga con la atención, no por mandar el código.` : ""}`;
           }
 
+          // Derivación a la otra sucursal (logistics_config.redirect_rules).
+          let redirectBlock = "";
+          const redirectRules = Array.isArray((clinic.logistics_config as any)?.redirect_rules) ? (clinic.logistics_config as any).redirect_rules : [];
+          if (redirectRules.length > 0) {
+            redirectBlock = `\n### SUCURSAL CORRECTA (PRIORIDAD MÁXIMA) ###\nEsta sucursal NO atiende las siguientes zonas. Si el cliente indica que vive en alguna de ellas, NO pidas más datos, NO cotices traslado ni tomes la solicitud: explícale con amabilidad que esa zona la atiende otra sucursal y entrégale su WhatsApp.\n${redirectRules.map((r: any) => `- ${(r.communes || []).join(", ")} → ${r.branch_name}: WhatsApp ${r.phone}`).join("\n")}\n`;
+          }
           let routePlanBlock = "";
           if ((clinic.logistics_config as any)?.routing_mode === "mobile_sectors") {
             const planHorizonISO = new Date(now.getTime() + 21 * 24 * 60 * 60 * 1000)
@@ -3202,7 +3292,7 @@ BASE DE CONOCIMIENTO (PROTOCOLOS Y DETALLES ACTUALIZADOS):
 ${knowledgeSummary}
 
 ⚠️ NOTA PARA IA: Si existe una discrepancia entre la 'Lista Oficial' y la 'Base de Conocimiento', prioriza SIEMPRE la Base de Conocimiento.
-${forcedKnowledgeBlock}${routePlanBlock}${loyaltyRulesBlock}`;
+${forcedKnowledgeBlock}${redirectBlock}${routePlanBlock}${loyaltyRulesBlock}`;
 
           // --- BLOQUE DINÁMICO (cambia por mensaje/tutor) — SIEMPRE al final ---
           const dynamicSysPrompt = `
