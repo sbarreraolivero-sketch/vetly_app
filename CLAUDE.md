@@ -8522,6 +8522,9 @@ Sí agendó. Claudia autorizó **"Lunes 23/12"**, pero el 23-dic-2026 es **miér
 
 ### Tutores que "ya existen" pero no aparecen en Tutores
 Son los tutores "Sin nombre" que crea el webhook por cada contacto nuevo (ocultos desde la sesión 125). `TutorForm` ahora completa ese registro en vez de dar error. Si el que existe es un tutor real, el error dice su nombre. No se borran los placeholders (guardan `ctwa_clid`).
+- **Limitación vigente:** buscar en Tutores por el teléfono de un contacto que solo escribió por WhatsApp NO lo muestra (sigue oculto como "Sin nombre"). Aparece recién cuando se crea desde "Nuevo tutor" con su nombre (eso completa el registro oculto). Propuesta no implementada: mostrar esos contactos al buscar un número concreto, con etiqueta "Contacto de WhatsApp sin datos" y botón para completarlos.
+- Tras el deploy, quien tenía Vetly abierto debe recargar la página para dejar de ver el error antiguo.
+- Explicación ya enviada a Claudia: recargar y volver a crear a Rosa Riquelme (56948700568) y Mercedes Valenzuela (56967316808) desde "Nuevo tutor".
 
 ### Reglas permanentes
 - **Una opción autorizada con "día + fecha" puede contradecirse**: validar siempre que el día de la semana corresponda a la fecha antes de agendar.
