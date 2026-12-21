@@ -8504,3 +8504,26 @@ Reporte con 3 capturas: 2 antirrábicas en $15.000 (Talca), corte de uñas con s
 - **Una dirección escrita no genera `travel_minutes`**: el bloque de logística solo se arma con GPS.
 - **El mensaje de error de un tool debe decir qué preguntarle al cliente**, no el nombre técnico del campo: el modelo rellena el hueco con la pregunta equivocada.
 - **Todo `select` de historial cuyas filas se actualicen después debe incluir `id`.**
+
+---
+
+## Cambios realizados — diciembre 2026 (sesión 127, 2026-12-20) — commit `fa3cf40`
+
+### Cita cruzada entre sucursales (Orión, cliente de Linares que escribió a Santiago)
+La IA de Santiago tomó la solicitud, Claudia la autorizó en el panel de Santiago y la cita quedó en la agenda equivocada.
+- **Config sin deploy:** `logistics_config.redirect_rules = [{ branch_name, phone, communes: [...] }]`. Santiago tiene las comunas de Maule (→ Linares +56 9 5889 7996); Linares tiene las de la RM (→ Santiago +56 9 6661 4016).
+- **Webhook Meta:** bloque "SUCURSAL CORRECTA" en el prompt, y guard `findRedirectBranch` en `request_scheduling_coordination` y `create_appointment` (`SUCURSAL_INCORRECTA`). Revisa la comuna y, si falta, la dirección. Usa límite de palabra: "Talcahuano" no coincide con "Talca".
+- **Panel de solicitudes:** banner rojo si el domicilio es de la otra sucursal.
+
+### Anita (Patricia, Santiago): la IA "no agendó"
+Sí agendó. Claudia autorizó **"Lunes 23/12"**, pero el 23-dic-2026 es **miércoles**. La IA creó la cita el miércoles 23 y le dijo al tutor "lunes 23". Claudia la buscó el lunes, cargó otra a mano y borró la de la IA.
+- `findWeekdayDateConflicts` (webhook + `src/lib/schedulingChecks.ts`, mantener en sync): si la opción autorizada tiene día y fecha contradictorios, `create_appointment`/`reschedule_appointment` devuelven `FECHA_AMBIGUA` y la IA escala. El panel pide confirmación al autorizar.
+- `getServiceDetails`: un nombre de servicio que existe tal cual ya no se parte por " y " ("Control post quirúrgico y extracción de ptos" se guardaba duplicado y con el doble de duración); además se deduplica por id.
+
+### Tutores que "ya existen" pero no aparecen en Tutores
+Son los tutores "Sin nombre" que crea el webhook por cada contacto nuevo (ocultos desde la sesión 125). `TutorForm` ahora completa ese registro en vez de dar error. Si el que existe es un tutor real, el error dice su nombre. No se borran los placeholders (guardan `ctwa_clid`).
+
+### Reglas permanentes
+- **Una opción autorizada con "día + fecha" puede contradecirse**: validar siempre que el día de la semana corresponda a la fecha antes de agendar.
+- **Las derivaciones entre sucursales se configuran en `redirect_rules`**, no en el prompt a mano.
+- **Antes de dar error de duplicado por teléfono, revisar si el existente es un placeholder "Sin nombre"** (los crea el webhook y no se ven en la UI).
