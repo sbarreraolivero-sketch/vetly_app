@@ -1525,11 +1525,32 @@ const getServices = async (sb: ReturnType<typeof createClient>, clinicId: string
 const MSG_APPT_CONFIRMED = "¡Cita confirmada! 😊 Recuerda que el móvil puede presentar una variación de hasta 2 horas posteriores a la hora asignada, por si surge algún imprevisto en la ruta.";
 const MSG_APPT_ALREADY_CONFIRMED = "Tu cita ya está confirmada 😊 ¡Te esperamos! Recuerda que el móvil puede presentar una variación de hasta 2 horas posteriores a la hora asignada.";
 
+const MSG_APPT_CANCELLED = "Listo, tu cita quedó cancelada. Si quieres agendar otro día, cuéntame qué días y horarios te acomodan y lo coordinamos 😊";
+
+// Aviso en la campanita cuando un tutor cancela (botón del recordatorio o por la IA).
+const notifyAppointmentCancelled = async (
+  sb: ReturnType<typeof createClient>, clinicId: string, phone: string, appt: any,
+) => {
+  try {
+    const when = appt?.appointment_date
+      ? new Date(appt.appointment_date).toLocaleString("es-CL", { timeZone: "America/Santiago", weekday: "long", day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" })
+      : "";
+    await sb.from("notifications").insert({
+      clinic_id: clinicId, type: "cancelled", title: "Cita cancelada por el tutor", phone_number: phone,
+      message: `${appt?.patient_name || "Paciente"} (${appt?.tutor_name || "+" + phone}) canceló su cita${when ? ` del ${when}` : ""}.`,
+      link: "/app/appointments", is_read: false,
+    });
+  } catch (e) { console.error("[notifyAppointmentCancelled] error:", e); }
+};
+
 const confirmAppt = async (sb: ReturnType<typeof createClient>, clinicId: string, phone: string, response: string) => {
   const normalizedPhone = normalizePhone(phone);
   const phoneVariants = `phone_number.eq.${normalizedPhone},phone_number.eq.+${normalizedPhone}`;
   const { data: appt } = await sb.from("appointments").select("*")
-    .eq("clinic_id", clinicId).or(phoneVariants).eq("status", "pending")
+    // Cancelar debe encontrar también la cita ya confirmada: el tutor la confirma
+    // con el recordatorio de 24 h y la cancela con el de 2 h (caso real 2026-12-29,
+    // "Gato viejito": la IA respondió "no hay citas pendientes para cancelar").
+    .eq("clinic_id", clinicId).or(phoneVariants).in("status", response === "yes" ? ["pending"] : ["pending", "confirmed"])
     .gte("appointment_date", new Date().toISOString())
     .order("appointment_date", { ascending: true }).limit(1).maybeSingle();
 
@@ -1554,9 +1575,10 @@ const confirmAppt = async (sb: ReturnType<typeof createClient>, clinicId: string
     await debugLog(sb, "[confirmAppt] No se pudo actualizar la cita", { error: updErr.message, appt: appt.id, status });
     return { message: "No pude registrar tu respuesta en el sistema en este momento. Ya avisé al equipo para que la registre a mano." };
   }
+  if (status === "cancelled") await notifyAppointmentCancelled(sb, clinicId, normalizedPhone, appt);
   return status === "confirmed"
     ? { message: MSG_APPT_CONFIRMED }
-    : { message: "Cita cancelada. ¿Reagendar?" };
+    : { message: MSG_APPT_CANCELLED };
 };
 
 // ── Respuesta a un recordatorio de cita (sesión 114) ──────────────────────────
@@ -1574,6 +1596,9 @@ const confirmAppt = async (sb: ReturnType<typeof createClient>, clinicId: string
 const normalizeReplyText = (s: string) =>
   s.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "")
     .replace(/[^a-z0-9\s]/g, " ").replace(/\s+/g, " ").trim();
+// Botón "Cancelar Cita" del recordatorio (o el mismo texto escrito). Frases más
+// largas ("cancelo porque...", "cancelar o cambiar") siguen yendo a la IA.
+const CANCEL_REPLY_RE = /^(hola |buenas )*(cancelar( la)? cita|cancelar( la)? hora|cancelo( la)? (cita|hora)|quiero cancelar( la)? (cita|hora))( gracias| por favor)?$/;
 const CONFIRM_REPLY_RE = /^(ok |oki |listo |hola |buenas |buenos dias |buen dia )*(si )?(confirmo|confirmado|confirmada)( gracias| muchas gracias)?$/;
 
 const tryHandleReminderConfirmation = async (
@@ -1581,7 +1606,9 @@ const tryHandleReminderConfirmation = async (
 ): Promise<boolean> => {
   try {
     if (!["text", "button", "interactive"].includes(msgType)) return false;
-    if (!CONFIRM_REPLY_RE.test(normalizeReplyText(body))) return false;
+    const replyNorm = normalizeReplyText(body);
+    const isCancel = CANCEL_REPLY_RE.test(replyNorm);
+    if (!isCancel && !CONFIRM_REPLY_RE.test(replyNorm)) return false;
 
     const phone = normalizePhone(from);
     const since = new Date(Date.now() - 48 * 3600 * 1000).toISOString();
@@ -1599,7 +1626,18 @@ const tryHandleReminderConfirmation = async (
 
     const appt = open[0];
     let text = MSG_APPT_ALREADY_CONFIRMED;
-    if (appt.status === "pending") {
+    if (isCancel) {
+      const { data: full } = await sb.from("appointments").select("id, appointment_date, patient_name, tutor_name").eq("id", appt.id).maybeSingle();
+      const { error } = await sb.from("appointments")
+        .update({ status: "cancelled", confirmation_received: true })
+        .eq("id", appt.id).in("status", ["pending", "confirmed"]);
+      if (error) {
+        await debugLog(sb, "[REMINDER CANCEL] No se pudo cancelar la cita", { error: error.message, appt: appt.id });
+        return false;
+      }
+      await notifyAppointmentCancelled(sb, clinic.id, phone, full || appt);
+      text = MSG_APPT_CANCELLED;
+    } else if (appt.status === "pending") {
       const { error } = await sb.from("appointments")
         .update({ status: "confirmed", confirmation_received: true })
         .eq("id", appt.id).eq("status", "pending");
@@ -1620,9 +1658,9 @@ const tryHandleReminderConfirmation = async (
     await sb.from("messages").insert({
       clinic_id: clinic.id, phone_number: from, content: text, direction: "outbound",
       ai_generated: true, message_type: "text", ycloud_message_id: wamid,
-      payload: { type: "reminder_confirmation_auto", appointment_id: appt.id },
+      payload: { type: isCancel ? "reminder_cancellation_auto" : "reminder_confirmation_auto", appointment_id: appt.id },
     });
-    await debugLog(sb, "[REMINDER CONFIRM] Confirmación directa sin IA", { from, appt: appt.id, was: appt.status });
+    await debugLog(sb, isCancel ? "[REMINDER CANCEL] Cancelación directa sin IA" : "[REMINDER CONFIRM] Confirmación directa sin IA", { from, appt: appt.id, was: appt.status });
     return true;
   } catch (e) {
     console.error("[REMINDER CONFIRM] error:", e);
@@ -2109,9 +2147,21 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
   const missingPrice: string[] = [];
   const detail: string[] = [];
   let servicesSum = 0;
+  // Precio en pesos chilenos: la IA a veces lo manda como texto con punto de miles
+  // ("23.000"), y Number("23.000") = 23. Caso real 2026-12-27 (Santiago): 3
+  // antirrábicas + óctuple se sumaron como $23 cada una y el total salió $15.000
+  // (el mínimo de visita) en vez de ~$103.000.
+  const parsePrice = (v: any): number => {
+    if (typeof v === "number") return Number.isFinite(v) ? v : 0;
+    const digits = String(v ?? "").replace(/[^\d]/g, "");
+    return digits ? Number(digits) : 0;
+  };
   for (const it of items) {
     const svc = it.service;
-    let price = Number(it.price) || 0;
+    let price = parsePrice(it.price);
+    if (price > 0 && price < 1000) {
+      return { success: false, message: `El precio de "${it.label || svc}" (${it.price}) no es válido: ningún servicio cuesta menos de $1.000. Pasa el precio en pesos como número entero, sin puntos (ej. 23000), y vuelve a llamar.` };
+    }
     if (svc === "corte_unas") {
       const w = Number(it.weight_kg);
       if (!w) { missingWeight.push(it.label || "corte de uñas"); price = nailUnder; }
@@ -2168,7 +2218,7 @@ const calculateVisitTotal = async (sb: ReturnType<typeof createClient>, clinicId
     }
   }
   const pets = Math.max(1, Number(args.pets_count) || 1);
-  const base = Math.max(0, Number(args.base_travel_charge) || 0);
+  const base = Math.max(0, parsePrice(args.base_travel_charge));
   const travel = onlySimple ? Math.max(base, SIMPLE_SERVICE_TRAVEL_FLOOR) : base;
   const subtotal = servicesSum + travel;
   const noMinimum = onlyNails && pets >= 2;
@@ -3425,7 +3475,7 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
           // Tools que representan un cierre real del flujo de coordinación —
           // usadas tanto para forzar un reintento dentro del loop como para el
           // aviso post-envío de más abajo. Una sola definición, sin duplicar.
-          const dispatchTools = ["request_scheduling_coordination", "create_appointment", "reschedule_appointment", "escalate_to_human"];
+          const dispatchTools = ["request_scheduling_coordination", "create_appointment", "reschedule_appointment", "escalate_to_human", "confirm_appointment"];
           const isCoordinatorClinic = clinic.scheduling_mode === "coordinator_approval";
           let correctionAttempts = 0;
 
@@ -3460,7 +3510,7 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
           // agendada", "confirmé tu cita") no matcheaba el patrón viejo, así que el
           // bug pasaba completamente desapercibido por este mismo mecanismo.
           const claimsDispatch = (t: string) =>
-            /\b(he enviado|ya envi[éeó]|envi[éeó]|voy a enviar|enviar[ée]|estoy enviando|he pasado|ya (le )?pas[ée]|he compartido|voy a compartir|he derivado|voy a derivar|he agendado|ya agend[éeó]|agend[éeó] (tu|la|esta) (cita|visita|hora)|(tu|la) (cita|visita|hora) (ya )?(qued[óo]|est[áa]) (agendada|confirmada|reservada|lista)|confirm[ée] (tu|la) (cita|visita|hora)|reserv[ée] (tu|la) (cita|hora|visita)|dej[ée] agendad[ao]|agend[ée] la visita|voy a coordinar|coordinar[ée] con|coordinaremos|(te|le) (responder[ée]|responderemos|avisar[ée]|avisaremos|contactar[ée]|contactaremos|escribir[ée]|escribiremos)[^.\n]{0,60}(alternativa|opci[óo]n|opciones|horario)|ofrecerte las (mejores )?opciones)/i.test(t);
+            /\b(he enviado|ya envi[éeó]|envi[éeó]|voy a enviar|enviar[ée]|estoy enviando|he pasado|ya (le )?pas[ée]|he compartido|voy a compartir|he derivado|voy a derivar|he agendado|ya agend[éeó]|agend[éeó] (tu|la|esta) (cita|visita|hora)|(tu|la) (cita|visita|hora) (ya )?(qued[óo]|est[áa]) (agendada|confirmada|reservada|lista)|confirm[ée] (tu|la) (cita|visita|hora)|reserv[ée] (tu|la) (cita|hora|visita)|dej[ée] agendad[ao]|agend[ée] la visita|voy a coordinar|coordinar[ée] con|coordinaremos|(te|le) (responder[ée]|responderemos|avisar[ée]|avisaremos|contactar[ée]|contactaremos|escribir[ée]|escribiremos)[^.\n]{0,60}(alternativa|opci[óo]n|opciones|horario)|ofrecerte las (mejores )?opciones|voy a cancelar (tu|la) (cita|visita|hora)|cancelar[ée] (tu|la) (cita|visita|hora)|he cancelado|ya cancel[ée]|cancel[ée] (tu|la) (cita|visita|hora)|(tu|la) (cita|visita|hora) (ya )?(qued[óo]|est[áa]) cancelada)/i.test(t);
           // Acotado a peticiones de dato explícitas — a propósito NO incluye un "¿"
           // genérico: una pregunta de cortesía ("¿necesitas algo más?") no debe
           // silenciar la detección de una promesa realmente rota.
@@ -3562,7 +3612,7 @@ ${pendingFeedbackSurvey ? `\n⚠️ CONTEXTO ESPECIAL — ENCUESTA DE SATISFACCI
               msgs.push({ role: "assistant", content: assistant.content });
               msgs.push({
                 role: "system",
-                content: "Tu respuesta anterior afirmó algo que NO ejecutaste realmente: o bien que ya enviaste la información a la coordinadora / que ya coordinaste la visita, o bien que la cita/visita ya quedó agendada, confirmada o reservada — pero no llamaste a ninguna función real (request_scheduling_coordination, create_appointment ni reschedule_appointment). El tutor se habría quedado creyendo que existe una solicitud o una cita real que nunca se registró. Revisa cuál es tu caso: (1) si el tutor ya te dio TODOS los datos para coordinar (nombre, mascota, especie/sexo, dirección, motivo, urgencia y disponibilidad amplia) y aún no se coordinó, llama AHORA MISMO a request_scheduling_coordination con esos datos exactos; (2) si el tutor ya aceptó una fecha y hora concretas (de las opciones que la coordinadora autorizó, o de lo que él mismo indicó en la conversación), llama AHORA MISMO a create_appointment o reschedule_appointment con esa fecha y hora exactas. Si te falta algún dato o no tienes claro qué aceptó el tutor, NO repitas esa frase: pregúntaselo directamente en tu respuesta.",
+                content: "Tu respuesta anterior afirmó algo que NO ejecutaste realmente: o bien que ya enviaste la información a la coordinadora / que ya coordinaste la visita, o bien que la cita/visita ya quedó agendada, confirmada o reservada — pero no llamaste a ninguna función real (request_scheduling_coordination, create_appointment ni reschedule_appointment). El tutor se habría quedado creyendo que existe una solicitud o una cita real que nunca se registró. Revisa cuál es tu caso: (1) si el tutor ya te dio TODOS los datos para coordinar (nombre, mascota, especie/sexo, dirección, motivo, urgencia y disponibilidad amplia) y aún no se coordinó, llama AHORA MISMO a request_scheduling_coordination con esos datos exactos; (2) si el tutor ya aceptó una fecha y hora concretas (de las opciones que la coordinadora autorizó, o de lo que él mismo indicó en la conversación), llama AHORA MISMO a create_appointment o reschedule_appointment con esa fecha y hora exactas. (3) si dijiste que cancelarías o que ya cancelaste la cita, llama AHORA MISMO a confirm_appointment con response \"no\". Si te falta algún dato o no tienes claro qué aceptó el tutor, NO repitas esa frase: pregúntaselo directamente en tu respuesta.",
               });
               await debugLog(sb, "[COORDINATION PROMISE GAP] Forzando reintento con corrección", {
                 phone: from, clinicId: clinic.id, originalReply: assistant.content,
